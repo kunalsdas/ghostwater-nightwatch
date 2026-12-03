@@ -33,6 +33,17 @@ _run_lock = threading.Lock()
 _active = {"id": None}
 
 
+def scrub_value(v):
+    """Scrub banned words from any text inside a value copied from source data."""
+    if isinstance(v, str):
+        return scrub(v)
+    if isinstance(v, dict):
+        return {k: scrub_value(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [scrub_value(x) for x in v]
+    return v
+
+
 def watchlist():
     state = STORE.load()["sites"]
     rows = []
@@ -48,6 +59,7 @@ def watchlist():
             "last_verdict": st.get("last_verdict") or list(normalize(s["verdict"])),
             "new_scenes": st.get("new_scenes", 0),
             "last_error": st.get("last_error"),
+            **{k: scrub_value(s.get(k)) for k in eng.SITE_EXTRA_FIELDS},
         })
     rows.sort(key=lambda r: priority_key({"id": r["id"], "verdict": r["verdict"], "new_scenes": r["new_scenes"]}))
     for i, r in enumerate(rows, 1):
@@ -107,6 +119,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, run) if run else self._json(404, {"error": "run not found"})
         self._json(404, {"error": "not found"})
 
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _cors(self):
+        # No auth, no secrets, bound to 127.0.0.1: open CORS lets the standalone preview call it.
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
     def do_POST(self):
         if self._path() != f"{BASE}/check":
             return self._json(404, {"error": "not found"})
@@ -126,6 +150,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
+        self._cors()
         self.end_headers()
         self.wfile.write(raw)
 

@@ -78,3 +78,25 @@ def fetch_new_scenes(site: Mapping[str, Any], since: datetime) -> int:
     """One small STAC search for this site; returns the count of new scenes."""
     body = search_body(float(site["lat"]), float(site["lon"]), since)
     return count_new(parse_items(search(body)), since)
+
+
+def count_from_mcp(payload: Any, since: datetime) -> Optional[int]:
+    """Count new scenes from a `search_scenes` response; None for an error or odd shape."""
+    if not isinstance(payload, Mapping) or "error" in payload:
+        return None
+    data = payload.get("data", payload)
+    scenes = data.get("scenes") if isinstance(data, Mapping) else None
+    if not isinstance(scenes, list):
+        return None
+    items = [{"id": sc.get("item_id"), "datetime": sc.get("date") or "", "cloud_cover": sc.get("cloud_cover")}
+             for sc in scenes if isinstance(sc, Mapping)]
+    return count_new(items, since)
+
+
+def verdicts_from_mcp(payload: Any) -> Optional[list[str]]:
+    """Verdict list from a `site_verdict` response; None for an error or odd shape."""
+    if not isinstance(payload, Mapping) or "error" in payload:
+        return None
+    data = payload.get("data", payload)
+    v = data.get("verdicts") if isinstance(data, Mapping) else None
+    return [str(x) for x in v] if isinstance(v, list) else None

@@ -77,3 +77,16 @@ def test_stac_count_and_body():
     body = stac.search_body(26.5, 91.4, since)
     assert body["collections"] == ["sentinel-2-l2a"]
     assert body["query"] == {"eo:cloud_cover": {"lt": 70}}
+
+
+def test_mcp_payload_parsing():
+    from datetime import datetime, timezone
+    from nightwatch import stac
+    since = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    ok = {"data": {"scenes": [{"item_id": "a", "date": "2025-02-01", "cloud_cover": 10},
+                              {"item_id": "b", "date": "2024-02-01", "cloud_cover": 10}]}}
+    assert stac.count_from_mcp(ok, since) == 1
+    assert stac.count_from_mcp({"error": "x"}, since) is None
+    assert stac.count_from_mcp(None, since) is None
+    assert stac.verdicts_from_mcp({"data": {"verdicts": ["GHOST"]}}) == ["GHOST"]
+    assert stac.verdicts_from_mcp({"error": "x"}) is None

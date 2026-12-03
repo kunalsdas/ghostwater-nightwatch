@@ -29,10 +29,21 @@ interface Site {
   new_scenes: number
   last_error: string | null
   priority: number
+  inspection_conducted: 'Yes' | 'No' | null
+  location_agreement: { pdf_vs_portal_m: number | null; used: 'portal' | 'pdf' } | null
+  success_story: boolean | null
+  new_water_nearby: {
+    area_m2: number
+    centroid_offset_m: number
+    first_seen: string
+    before_frequency: number
+    after_frequency: number
+  } | null
+  footprint_source_detail: string | null
 }
 interface Change { site_id: string; name: string; at: string; from: string[]; to: string[]; new_scenes: number }
 interface Digest { run_id: string; created_at: string; headline: string; lines: string[]; attribution: string }
-interface Run { id: string; status: string; steps: { name: string; status: string }[]; error: string | null }
+interface Run { id: string; status: string; path?: 'mcp' | 'direct' | null; steps: { name: string; status: string }[]; error: string | null }
 interface SitesResponse { sites: Site[]; changes: Change[] }
 
 const label = (v: string[]): string => (v.length ? v.join(' + ') : 'NONE')
@@ -131,7 +142,7 @@ export default function GhostwaterNightWatch() {
 
       {run && (
         <div style={card}>
-          <h2 style={h2}>Current run</h2>
+          <h2 style={h2}>Current run{run.path ? ` · scene source: ${run.path}` : ''}</h2>
           <div>
             {run.steps.map((s) => (
               <span key={s.name} style={{ marginRight: 16, color: s.status === 'done' ? C.alive : C.water }}>
@@ -179,6 +190,16 @@ export default function GhostwaterNightWatch() {
                       {s.verdict.map((v) => <Badge key={v} v={v} />)}
                       <div>{s.wording}</div>
                       <div style={{ color: C.dim }}>{s.evidence_line}</div>
+                      {s.new_water_nearby && (
+                        <div style={{ color: C.dim }}>
+                          Outline re-anchored to water that appeared after construction ({Math.round(s.new_water_nearby.centroid_offset_m)} m from the reported point).
+                        </div>
+                      )}
+                      {s.location_agreement && s.location_agreement.pdf_vs_portal_m !== null && (
+                        <div style={{ color: C.dim }}>Location sources differ by {Math.round(s.location_agreement.pdf_vs_portal_m)} m.</div>
+                      )}
+                      {s.footprint_source_detail && <div style={{ color: C.dim }}>Outline source: {s.footprint_source_detail}</div>}
+                      {s.inspection_conducted === 'Yes' && <div style={{ color: C.dim }}>Inspection already conducted.</div>}
                       {s.last_error && <div style={{ color: C.ghost }}>Last re-check failed: {s.last_error}</div>}
                     </td>
                     <td style={td}>{s.new_scenes}</td>

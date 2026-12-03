@@ -42,7 +42,19 @@ The agents run the same stages from the command line: `python3 backend/cli.py sc
 | `GHOSTWATER_CLAIMS` | `$GHOSTWATER_ROOT/data/claims/assam_all.json` |
 | `GHOSTWATER_DATA` | `$GHOSTWATER_ROOT/data` if it has `sites/`, else `$GHOSTWATER_ROOT/web/public/data` |
 
+Site results are read from `<data>/sites/<id>.json`, so the order is `GHOSTWATER_DATA/sites`, then `../ghostwater/data/sites`, then `../ghostwater/web/public/data/sites`. The watchlist also carries `inspection_conducted`, `location_agreement`, `success_story`, `new_water_nearby` and `footprint_source_detail` (null when a file lacks them).
+
 State is stored in `state.json` in the app data directory (`KIROCREW_APP_DATA_DIR`, default `~/.kiro/crew/apps/ghostwater-nightwatch/data`). The engine needs `uv` and the Ghostwater engine dependencies. No secrets are needed.
+
+## Scene search through MCP (stac-mcp)
+
+Scout and Analyst use the `stac-mcp` server from the Ghostwater repo (`mcp/stac-mcp`): Scout calls `search_scenes`, Analyst calls `site_verdict` before and after the engine run. Both agents declare it under `mcpServers` in `agents/*.json`.
+
+- **Fallback.** If MCP is unavailable or a call returns an error, the backend searches Earth Search directly (Scout) or reads the site result file (Analyst). Each run records which path supplied scene counts (`path`: `mcp` or `direct`). Counts from different paths are never compared; the first count from a new path becomes the baseline.
+- **No absolute paths in the repo.** `agents/*.json` contain the placeholder `{{GHOSTWATER_ROOT}}`. It stands for your Ghostwater checkout (env `GHOSTWATER_ROOT`, default `../ghostwater`).
+- **If Kiro Crew does not expand the placeholder**, run `GHOSTWATER_ROOT=/path/to/ghostwater scripts/configure-mcp.sh`. It writes `agents/.local/scout.json` and `agents/.local/analyst.json` with absolute paths (gitignored). Whether Crew expands the placeholder itself has not been verified by a live run.
+- `stac-mcp` needs Python 3.12 and `uv sync` in `mcp/stac-mcp`; without it the direct fallback is used.
+- Check the agent files with `kirocrew agent validate agents`.
 
 ## Install
 
@@ -58,10 +70,20 @@ To point at another Ghostwater checkout, set `GHOSTWATER_ROOT` in the environmen
 ## Tests
 
 ```bash
-cd backend && uv run --with pytest --with hypothesis python -m pytest
+cd backend && uv run --python 3.12 --with pytest --with hypothesis python -m pytest
 ```
 
 Unit tests cover wording, queue building, digests, STAC parsing and the pipeline with fakes. Hypothesis properties check that the verdict diff is symmetric and idempotent and that digests never contain banned words.
+
+## Standalone preview (no Crew host)
+
+The page can't be enabled until you trust the app in the Crew App Store. To see it in a normal browser, for example to take screenshots:
+
+```bash
+cd ui && npm install && npm run preview:standalone
+```
+
+This builds the UI with a mocked host SDK, starts the real backend (`backend/server.py`, using `GHOSTWATER_ROOT` as usual) and serves both at **http://127.0.0.1:5288/**. The port is fixed. If 5288 (or the internal backend port 5289) is taken, the command exits with a message naming the port. Stop it with Ctrl+C. The preview uses the normal app state directory; set `KIROCREW_APP_DATA_DIR` to a temp folder to keep it separate.
 
 ## Screenshots
 

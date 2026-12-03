@@ -49,3 +49,61 @@ def test_scout_error_is_isolated(tmp_path):
                        fetch_scenes=fetch)
     out = pipeline.scout_stage(ctx, 5)
     assert [q["id"] for q in out["queue"]] == ["B"] and "A" in out["errors"]
+
+
+def test_mcp_path_fallback_and_recording(tmp_path):
+    db = {"A": site("A", ["GHOST"]), "B": site("B", ["GHOST"]), "C": site("C", ["GHOST"])}
+
+    def mcp(s, since):
+        if s["id"] == "A":
+            return 3
+        if s["id"] == "B":
+            raise OSError("mcp down")
+        return None  # error payload
+
+    ctx = pipeline.Ctx(store=Store(tmp_path / "s.json"), sites=lambda: db, read_site=db.get,
+                       fetch_scenes=lambda s, since: 1, mcp_search=mcp)
+    out = pipeline.scout_stage(ctx, 5)
+    assert out["site_paths"] == {"A": "mcp", "B": "direct", "C": "direct"}
+    assert out["path"] == "direct"
+    st = ctx.store.load()["sites"]
+    assert st["A"]["count_path"] == "mcp" and st["B"]["count_path"] == "direct"
+
+
+def test_run_records_path(tmp_path):
+    db = {"A": site("A", ["GHOST"])}
+    ctx = pipeline.Ctx(store=Store(tmp_path / "s.json"), sites=lambda: db, read_site=db.get,
+                       fetch_scenes=lambda s, since: 0, mcp_search=lambda s, since: 0)
+    run = pipeline.new_run(ctx, 5)
+    pipeline.execute_run(ctx, run["id"], 5)
+    assert ctx.store.load()["runs"][run["id"]]["path"] == "mcp"
+
+
+def test_analyst_before_from_mcp_after_only_post_engine(tmp_path):
+    db = {"A": site("A", ["CANT_TELL"])}
+    order = []
+
+    def engine(sid):
+        order.append("engine")
+        db[sid] = {**site(sid, ["GHOST"]), "new_water_nearby": {"centroid_offset_m": 42.4},
+                   "location_agreement": {"pdf_vs_portal_m": 120.0, "used": "portal"}}
+
+    def read(sid):
+        order.append("read")
+        return db.get(sid)
+
+    ctx = pipeline.Ctx(store=Store(tmp_path / "s.json"), sites=lambda: db, read_site=read,
+                       run_engine=engine, mcp_verdict=lambda sid: ["ALIVE"])
+    res = pipeline.analyst_stage(ctx, [{"id": "A", "new_scenes": 2}])
+    assert res[0]["from"] == ["ALIVE"] and res[0]["before_source"] == "mcp"
+    assert order.index("engine") < len(order) - 1 and order[-1] == "read"  # after-read follows engine
+    text = pipeline.scribe_stage(ctx, res, "r")["text"]
+    assert "outline re-anchored to water that appeared after construction (42 m from the reported point)" in text
+    assert "location sources differ by 120 m" in text
+
+
+def test_analyst_mcp_error_uses_file(tmp_path):
+    db = {"A": site("A", ["CANT_TELL"])}
+    ctx = pipeline.Ctx(store=Store(tmp_path / "s.json"), sites=lambda: db, read_site=db.get,
+                       run_engine=lambda sid: None, mcp_verdict=lambda sid: None)
+    assert pipeline.analyst_stage(ctx, [{"id": "A", "new_scenes": 1}])[0]["before_source"] == "file"

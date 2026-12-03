@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 APP_ROOT = Path(__file__).resolve().parent.parent.parent
+# Optional fields written by the Ghostwater engine; absent ones read as None.
+SITE_EXTRA_FIELDS = (
+    "inspection_conducted", "location_agreement", "success_story",
+    "new_water_nearby", "footprint_source_detail",
+)
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
@@ -29,6 +34,7 @@ def load_config(env: Optional[dict[str, str]] = None) -> Config:
     env = os.environ if env is None else env
     root = Path(env.get("GHOSTWATER_ROOT") or (APP_ROOT.parent / "ghostwater")).expanduser().resolve()
     claims = Path(env.get("GHOSTWATER_CLAIMS") or root / "data" / "claims" / "assam_all.json")
+    # Order: GHOSTWATER_DATA/sites, <root>/data/sites, <root>/web/public/data/sites.
     if env.get("GHOSTWATER_DATA"):
         data = Path(env["GHOSTWATER_DATA"]).expanduser()
     elif (root / "data" / "sites").is_dir():
@@ -49,7 +55,9 @@ def read_site(cfg: Config, site_id: str) -> Optional[dict[str, Any]]:
         return None
     if not isinstance(data, dict) or not isinstance(data.get("verdict"), list):
         return None
+    extra = {k: data.get(k) for k in SITE_EXTRA_FIELDS}
     return {
+        **extra,
         "id": data.get("id", site_id),
         "name": data.get("name", ""),
         "district": data.get("district", ""),

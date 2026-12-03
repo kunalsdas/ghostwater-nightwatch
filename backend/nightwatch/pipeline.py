@@ -22,6 +22,27 @@ def now_iso() -> str:
     return stac.iso(datetime.now(timezone.utc))
 
 
+# Path that supplied a scene count. Counts from different paths are never compared.
+PATH_MCP = "mcp"
+PATH_DIRECT = "direct"
+
+McpSearch = Callable[[Mapping[str, Any], datetime], Optional[int]]
+McpVerdict = Callable[[str], Optional[list[str]]]
+
+
+def comparable_count(stored: Any, stored_path: Optional[str], path: str) -> int:
+    """Stored new-scene count, usable only when it came from the same path (else a new baseline: 0)."""
+    return int(stored or 0) if stored_path == path else 0
+
+
+def run_path(paths: Mapping[str, str]) -> Optional[str]:
+    """The path that answered most sites in a run (ties go to direct); None if none answered."""
+    if not paths:
+        return None
+    mcp = sum(1 for p in paths.values() if p == PATH_MCP)
+    return PATH_MCP if mcp > len(paths) - mcp else PATH_DIRECT
+
+
 @dataclass
 class Ctx:
     store: Store
@@ -30,17 +51,35 @@ class Ctx:
     fetch_scenes: FetchScenes = stac.fetch_new_scenes
     run_engine: RunEngine = lambda site_id: None
     now: Callable[[], str] = now_iso
+    mcp_search: Optional[McpSearch] = None    # search_scenes via STAC_MCP; None when unavailable
+    mcp_verdict: Optional[McpVerdict] = None  # site_verdict via STAC_MCP; None when unavailable
+
+
+def scout_plan(ctx: Ctx, limit: int) -> list[dict[str, Any]]:
+    """Sites to search (priority order) with the start date each search should use."""
+    sites = ctx.sites()
+    state_sites = ctx.store.load()["sites"]
+    ordered = sorted(({**s, "new_scenes": state_sites.get(s["id"], {}).get("new_scenes", 0)}
+                      for s in sites.values()), key=priority_key)
+    return [{"id": s["id"], "lat": s["lat"], "lon": s["lon"],
+             "start": stac.iso(stac.parse_dt(state_sites.get(s["id"], {}).get("last_checked")
+                                             or s["result_time"]))[:10]}
+            for s in ordered[: max(0, limit)]]
 
 
 def scout_stage(ctx: Ctx, max_sites: int) -> dict[str, Any]:
     """Search STAC once per site (priority order) until `max_sites` have new scenes."""
     sites = ctx.sites()
     state_sites = ctx.store.load()["sites"]
+    preferred = PATH_MCP if ctx.mcp_search else PATH_DIRECT
     ordered = sorted(
-        ({**s, "new_scenes": state_sites.get(s["id"], {}).get("new_scenes", 0)} for s in sites.values()),
+        ({**s, "new_scenes": comparable_count(
+            state_sites.get(s["id"], {}).get("new_scenes"),
+            state_sites.get(s["id"], {}).get("count_path"), preferred)} for s in sites.values()),
         key=priority_key,
     )
     found: dict[str, int] = {}
+    paths: dict[str, str] = {}
     errors: dict[str, str] = {}
     scanned = 0
     quiet: list[str] = []
@@ -49,11 +88,22 @@ def scout_stage(ctx: Ctx, max_sites: int) -> dict[str, Any]:
             break
         scanned += 1
         since_txt = state_sites.get(s["id"], {}).get("last_checked") or s["result_time"]
-        try:
-            n = ctx.fetch_scenes(s, stac.parse_dt(since_txt))
-        except Exception as exc:  # noqa: BLE001 - one bad site must not stop the scan
-            errors[s["id"]] = scrub(f"{type(exc).__name__}: {exc}")[:200]
-            continue
+        since = stac.parse_dt(since_txt)
+        n: Optional[int] = None
+        if ctx.mcp_search:
+            try:
+                n = ctx.mcp_search(s, since)
+            except Exception:  # noqa: BLE001 - MCP trouble means: use the direct path
+                n = None
+            if n is not None:
+                paths[s["id"]] = PATH_MCP
+        if n is None:
+            try:
+                n = ctx.fetch_scenes(s, since)
+            except Exception as exc:  # noqa: BLE001 - one bad site must not stop the scan
+                errors[s["id"]] = scrub(f"{type(exc).__name__}: {exc}")[:200]
+                continue
+            paths[s["id"]] = PATH_DIRECT
         if n > 0:
             found[s["id"]] = n
         else:
@@ -63,16 +113,19 @@ def scout_stage(ctx: Ctx, max_sites: int) -> dict[str, Any]:
     def apply(state: dict[str, Any]) -> None:
         for sid in quiet:
             rec = state["sites"].setdefault(sid, {})
-            rec.update(last_checked=stamp, new_scenes=0, last_error=None)
+            rec.update(last_checked=stamp, new_scenes=0, last_error=None, count_path=paths[sid])
             rec.setdefault("last_verdict", list(normalize(sites[sid]["verdict"])))
         for sid, n in found.items():
-            state["sites"].setdefault(sid, {})["new_scenes"] = n
+            rec = state["sites"].setdefault(sid, {})
+            rec["new_scenes"] = n
+            rec["count_path"] = paths[sid]
         for sid, msg in errors.items():
             state["sites"].setdefault(sid, {})["last_error"] = msg
 
     ctx.store.update(apply)
     queue = build_queue(sites.values(), found, max_sites)
-    return {"created_at": stamp, "scanned": scanned, "queue": queue, "errors": errors}
+    return {"created_at": stamp, "scanned": scanned, "queue": queue, "errors": errors,
+            "path": run_path(paths), "site_paths": paths}
 
 
 def analyst_stage(ctx: Ctx, queue: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -82,6 +135,14 @@ def analyst_stage(ctx: Ctx, queue: list[Mapping[str, Any]]) -> list[dict[str, An
         sid = item["id"]
         before = ctx.read_site(sid)
         prev = normalize(before["verdict"]) if before else ()
+        before_source = "file"
+        if ctx.mcp_verdict:
+            try:
+                mv = ctx.mcp_verdict(sid)
+            except Exception:  # noqa: BLE001 - fall back to the site result file
+                mv = None
+            if mv is not None:
+                prev, before_source = normalize(mv), "mcp"
         try:
             ctx.run_engine(sid)
             after = ctx.read_site(sid)
@@ -89,7 +150,7 @@ def analyst_stage(ctx: Ctx, queue: list[Mapping[str, Any]]) -> list[dict[str, An
                 raise RuntimeError("site result missing after engine run")
         except Exception as exc:  # noqa: BLE001
             results.append({"id": sid, "status": "failed", "new_scenes": item.get("new_scenes", 0),
-                            "from": list(prev), "to": list(prev),
+                            "from": list(prev), "to": list(prev), "before_source": before_source,
                             "error": scrub(f"{type(exc).__name__}: {exc}")[:200]})
             continue
         new = normalize(after["verdict"])
@@ -99,6 +160,8 @@ def analyst_stage(ctx: Ctx, queue: list[Mapping[str, Any]]) -> list[dict[str, An
             "from": list(prev), "to": list(new),
             "change": diff_verdicts(prev, new),
             "evidence": after.get("evidence", {}), "confidence": after.get("confidence", "low"),
+            "before_source": before_source, "after_source": "file",
+            **{k: after.get(k) for k in eng.SITE_EXTRA_FIELDS},
         })
     stamp = ctx.now()
 
@@ -128,7 +191,7 @@ def scribe_stage(ctx: Ctx, results: list[Mapping[str, Any]], run_id: str, scanne
 
 def new_run(ctx: Ctx, max_sites: int) -> dict[str, Any]:
     run = {"id": uuid.uuid4().hex[:12], "status": "queued", "max_sites": max_sites,
-           "started_at": ctx.now(), "finished_at": None, "steps": [], "queue": [],
+           "started_at": ctx.now(), "finished_at": None, "path": None, "steps": [], "queue": [],
            "results": [], "digest": None, "error": None}
     ctx.store.update(lambda st: st["runs"].__setitem__(run["id"], run))
     return run
@@ -156,7 +219,8 @@ def execute_run(ctx: Ctx, run_id: str, max_sites: int) -> None:
         _step(ctx, run_id, "scout", "running")
         scouted = scout_stage(ctx, max_sites)
         _step(ctx, run_id, "scout", "done")
-        _patch(ctx, run_id, queue=scouted["queue"], scout_errors=scouted["errors"])
+        _patch(ctx, run_id, queue=scouted["queue"], scout_errors=scouted["errors"],
+               path=scouted["path"], site_paths=scouted["site_paths"])
         _step(ctx, run_id, "analyst", "running")
         results = analyst_stage(ctx, scouted["queue"])
         _step(ctx, run_id, "analyst", "done")

@@ -1,11 +1,36 @@
 """Scribe: plain-language digest wording. Pure."""
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from .verdicts import ATTRIBUTION, evidence_line, label, plural, scrub, verdict_sentence
 
 NO_NEWS = "No new clear images since the last check."
+
+
+def _num(v: Any) -> Optional[int]:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return int(round(v))
+
+
+def extra_lines(r: Mapping[str, Any]) -> list[str]:
+    """Neutral lines for the new site fields (outline offset, source offset, inspection)."""
+    out: list[str] = []
+    nw = r.get("new_water_nearby")
+    if isinstance(nw, Mapping):
+        n = _num(nw.get("centroid_offset_m"))
+        if n is not None:
+            out.append(f"{r['id']}: outline re-anchored to water that appeared after construction "
+                       f"({n} m from the reported point).")
+    la = r.get("location_agreement")
+    if isinstance(la, Mapping):
+        n = _num(la.get("pdf_vs_portal_m"))
+        if n is not None:
+            out.append(f"{r['id']}: location sources differ by {n} m.")
+    if r.get("inspection_conducted") == "Yes":
+        out.append(f"{r['id']}: inspection already conducted.")
+    return [scrub(x) for x in out]
 
 
 def _change_line(r: Mapping[str, Any]) -> str:
@@ -42,10 +67,15 @@ def build_digest(
         headline = f"{plural(len(ok), 'site')} re-checked; {moved}." if ok else (
             f"{plural(len(failed), 'site')} could not be re-checked."
         )
-        lines = [_change_line(r) for r in changed]
+        lines = []
+        for r in changed:
+            lines.append(_change_line(r))
+            lines.extend(extra_lines(r))
         if same:
             ids = ", ".join(r["id"] for r in same)
             lines.append(f"Unchanged after new images: {ids}.")
+            for r in same:
+                lines.extend(extra_lines(r))
         if failed and ok:
             ids = ", ".join(r["id"] for r in failed)
             lines.append(f"Could not be re-checked, will retry next run: {ids}.")
