@@ -17,5 +17,13 @@
   "peerDependencies": {
     "@kirocrew/app-sdk": "*",
     "lucide-react": "*"
+  },
+  "peerDependenciesMeta": {
+    "@kirocrew/app-sdk": {
+      "optional": true
+    },
+    "lucide-react": {
+      "optional": true
+    }
   }
 }

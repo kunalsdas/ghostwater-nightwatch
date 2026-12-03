@@ -1,17 +1,26 @@
 {
   "name": "ghostwater-nightwatch",
   "version": "0.1.0",
-  "displayName": "Ghostwater Nightwatch",
-  "description": "A Kiro Crew app: Ghostwater Nightwatch",
-  "author": "ksdas",
+  "displayName": "Ghostwater Night Watch",
+  "description": "Keeps watching every Amrit Sarovar pond Ghostwater has checked. After each new Sentinel-2 pass, a Scout finds sites with fresh images, an Analyst re-runs the Ghostwater engine for those sites only, and a Scribe writes a plain-language digest of verdict changes, framed as inspection priority.",
+  "author": "Ghostwater contributors",
   "iconPath": "assets/icon.png",
   "agents": [
-    "agents/sample-agent.json"
+    "agents/scout.json",
+    "agents/analyst.json",
+    "agents/scribe.json"
   ],
   "skills": [
-    "skills/sample-skill"
+    "skills/ghostwater-verdicts"
   ],
-  "tags": [],
+  "tags": [
+    "ghostwater",
+    "satellite",
+    "sentinel-2",
+    "monitoring",
+    "inspection",
+    "ponds"
+  ],
   "backend": {
     "entryPoint": "backend/server.py",
     "port": "auto",
@@ -22,19 +31,23 @@
     "pages": [
       {
         "route": "/apps/ghostwater-nightwatch",
-        "label": "Ghostwater Nightwatch",
-        "icon": "Package"
+        "label": "Night Watch",
+        "icon": "Moon"
       }
     ]
   },
   "crons": [
     {
-      "name": "ghostwater-nightwatch-check",
-      "every": 300,
-      "message": "Run periodic check for Ghostwater Nightwatch"
+      "name": "ghostwater-nightwatch-weekly",
+      "every": 604800,
+      "message": "Run the Ghostwater Night Watch: use the scout agent to find sites with new Sentinel-2 scenes, the analyst agent to re-run the engine for queued sites only, and the scribe agent to write the digest. Alternatively POST /api/apps/ghostwater-nightwatch/check. Report the digest."
     }
   ],
   "permissions": {
-    "cron": true
+    "cron": true,
+    "api": [
+      "/api/apps/ghostwater-nightwatch",
+      "/api/apps/ghostwater-nightwatch/*"
+    ]
   }
 }

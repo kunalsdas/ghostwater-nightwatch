@@ -1,51 +1,146 @@
-"""Minimal backend for ghostwater-nightwatch — a KiroCrew app.
+"""Backend for ghostwater-nightwatch, a Kiro Crew app (standard library only).
 
-Run with: python backend/server.py
-Or let KiroCrew manage it via the app manifest backend section.
+Config: GHOSTWATER_ROOT (default ../ghostwater), GHOSTWATER_CLAIMS, GHOSTWATER_DATA.
+State: state.json in the app data dir.
 """
 import json
 import os
+import re
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from pathlib import Path
 
-from http.server import BaseHTTPRequestHandler, HTTPServer
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from nightwatch import engine as eng  # noqa: E402
+from nightwatch import pipeline  # noqa: E402
+from nightwatch.store import Store, data_dir  # noqa: E402
+from nightwatch.verdicts import (ATTRIBUTION, evidence_line, normalize, priority_key,  # noqa: E402
+                                 scrub, verdict_sentence)
 
 PORT = int(os.environ.get("PORT", 9100))
 APP_NAME = os.environ.get("KIROCREW_APP_NAME", "ghostwater-nightwatch")
+BASE = "/api/apps/ghostwater-nightwatch"
+MAX_SITES_LIMIT = 50
+DEFAULT_MAX_SITES = 5
+RUN_ID = re.compile(r"^[a-f0-9]{1,32}$")
+
+CFG = eng.load_config()
+STORE = Store(data_dir() / "state.json")
+CTX = pipeline.make_ctx(CFG, STORE)
+_run_lock = threading.Lock()
+_active = {"id": None}
+
+
+def watchlist():
+    state = STORE.load()["sites"]
+    rows = []
+    for sid, s in CTX.sites().items():
+        st = state.get(sid, {})
+        rows.append({
+            "id": sid, "name": scrub(s["name"]), "district": scrub(s["district"]),
+            "verdict": list(normalize(s["verdict"])),
+            "confidence": s["confidence"],
+            "wording": verdict_sentence(s["verdict"], s["evidence"]),
+            "evidence_line": evidence_line(s["evidence"], s["confidence"]),
+            "last_checked": st.get("last_checked"),
+            "last_verdict": st.get("last_verdict") or list(normalize(s["verdict"])),
+            "new_scenes": st.get("new_scenes", 0),
+            "last_error": st.get("last_error"),
+        })
+    rows.sort(key=lambda r: priority_key({"id": r["id"], "verdict": r["verdict"], "new_scenes": r["new_scenes"]}))
+    for i, r in enumerate(rows, 1):
+        r["priority"] = i
+    return rows
+
+
+def start_check(max_sites):
+    with _run_lock:
+        if _active["id"]:
+            run = STORE.load()["runs"].get(_active["id"])
+            if run and run["status"] in ("queued", "running"):
+                return run["id"], False
+        run = pipeline.new_run(CTX, max_sites)
+        _active["id"] = run["id"]
+
+    def work():
+        try:
+            pipeline.execute_run(CTX, run["id"], max_sites)
+        finally:
+            _active["id"] = None
+
+    threading.Thread(target=work, daemon=True).start()
+    return run["id"], True
+
+
+def mark_interrupted():
+    def apply(st):
+        for r in st["runs"].values():
+            if r["status"] in ("queued", "running"):
+                r["status"] = "failed"
+                r["error"] = "Interrupted by a restart."
+    STORE.update(apply)
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _path(self):
+        return self.path.split("?", 1)[0].rstrip("/") or "/"
+
     def do_GET(self):
-        if self.path == "/health":
-            self._json(200, {"status": "ok", "app": APP_NAME})
-        elif self.path == "/api/apps/ghostwater-nightwatch/status":
-            self._json(200, {"app": APP_NAME, "version": "0.1.0"})
-        else:
-            self._json(404, {"error": "not found"})
+        p = self._path()
+        if p == "/health":
+            return self._json(200, {"status": "ok", "app": APP_NAME})
+        if p == f"{BASE}/status":
+            return self._json(200, {"app": APP_NAME, "version": "0.1.0"})
+        if p == f"{BASE}/sites":
+            st = STORE.load()
+            return self._json(200, {"sites": watchlist(), "attribution": ATTRIBUTION,
+                                    "changes": list(reversed(st["changes"]))[:100],
+                                    "data_dir": str(CFG.sites_dir)})
+        if p == f"{BASE}/digests":
+            return self._json(200, {"digests": list(reversed(STORE.load()["digests"])),
+                                    "attribution": ATTRIBUTION})
+        m = re.fullmatch(re.escape(BASE) + r"/runs/([^/]+)", p)
+        if m:
+            run = STORE.load()["runs"].get(m.group(1)) if RUN_ID.match(m.group(1)) else None
+            return self._json(200, run) if run else self._json(404, {"error": "run not found"})
+        self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        if self._path() != f"{BASE}/check":
+            return self._json(404, {"error": "not found"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}") if length else {}
+            n = int(body.get("max_sites", DEFAULT_MAX_SITES))
+        except (ValueError, TypeError, AttributeError):
+            return self._json(400, {"error": "max_sites must be an integer"})
+        if not 1 <= n <= MAX_SITES_LIMIT:
+            return self._json(400, {"error": f"max_sites must be 1 to {MAX_SITES_LIMIT}"})
+        run_id, started = start_check(n)
+        self._json(202, {"run_id": run_id, "started": started})
 
     def _json(self, code, data):
+        raw = json.dumps(data).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
+        self.wfile.write(raw)
 
     def log_message(self, *args):
         pass
 
 
-class Server(HTTPServer):
-    """The listener, with the address-reuse flag bound to the platform.
-
-    ``HTTPServer`` hardcodes ``allow_reuse_address = 1``. On POSIX that only
-    waives TIME_WAIT, but on Windows ``SO_REUSEADDR`` also lets a socket bind a
-    port that already has a LIVE listener, so a second copy of this backend
-    would start successfully and the two would split incoming requests.
-    Kiro Crew decides a port collision happened by seeing the child die on its
-    initial bind, so that bind has to be allowed to fail.
-    """
+class Server(ThreadingHTTPServer):
+    """Listener whose address-reuse flag is bound to the platform (see scaffold note)."""
 
     allow_reuse_address = not sys.platform.startswith("win")
+    daemon_threads = True
 
 
 if __name__ == "__main__":
-    print(f"{APP_NAME} backend on port {PORT}")
+    mark_interrupted()
+    print(f"{APP_NAME} backend on port {PORT}; ghostwater data: {CFG.sites_dir}")
     Server(("127.0.0.1", PORT), Handler).serve_forever()
