@@ -1,16 +1,41 @@
 # Ghostwater Night Watch
 
-A [Kiro Crew](https://kiro.dev) app that keeps watching every pond [Ghostwater](https://github.com/OWNER/ghostwater) has checked. Ghostwater compares government-reported Amrit Sarovar ponds with Sentinel-2 imagery. Night Watch re-checks a site whenever new satellite images arrive and says which verdicts moved. Everything is framed as inspection priority.
+Night Watch is a [Kiro Crew](https://kiro.dev) app that keeps watching every pond in the Ghostwater watchlist. After each new Sentinel-2 pass it finds the sites with fresh clear images, re-runs the Ghostwater engine for those sites only, and reports which verdicts moved. Everything is framed as inspection priority: it says where to look first, and says nothing about people or offices.
+
+## Connection to Ghostwater
+
+Ghostwater ([main repository](https://github.com/OWNER/ghostwater)) compares government-reported Amrit Sarovar ponds with Sentinel-2 imagery and writes one result file per site. Night Watch reads those files (`<data>/sites/<id>.json`), calls the Ghostwater engine for re-checks, and uses the `stac-mcp` server from that repository. Verdict wording is the same as in Ghostwater.
 
 > Placeholder link: replace `https://github.com/OWNER/ghostwater` with the real Ghostwater repository URL.
 
-## What it does
+## The three agents
 
-1. **Scout** finds sites with new Sentinel-2 scenes since their last check. It makes one small search per site against Earth Search STAC (`https://earth-search.aws.element84.com/v1`, collection `sentinel-2-l2a`, `eo:cloud_cover < 70`) and writes a queue.
-2. **Analyst** re-runs the Ghostwater engine for queued sites only and diffs each new verdict against the previous one.
-3. **Scribe** writes a short digest, for example: "3 sites re-checked; AS-xxxx moved from CANT_TELL to ALIVE after 4 new clear images", using the exact verdict wording from `.kiro/steering/voice-and-ethics.md`.
+| Agent | Job | Tools |
+|---|---|---|
+| **Scout** | Reads `requests/queue.json`, then finds sites with new scenes since their last check (one small search per site; collection `sentinel-2-l2a`, `eo:cloud_cover < 70`) and writes a queue. Requested sites are searched first. | `fs_read`, `fs_write`, `execute_bash`, **stac-mcp** `search_scenes` (falls back to Earth Search directly) |
+| **Analyst** | Re-runs the engine for queued sites only and diffs each new verdict and confidence against the previous one. | `fs_read`, `fs_write`, `execute_bash`, **stac-mcp** `site_verdict` (falls back to the site result file) |
+| **Scribe** | Writes the night report. | `fs_read`, `fs_write`, `execute_bash` |
 
 Verdicts: `ALIVE`, `PRE_EXISTING`, `GHOST`, `CANT_TELL`. The watchlist is ordered GHOST, CANT_TELL, ALIVE, PRE_EXISTING, with ties going to the site with more new scenes.
+
+### Night report
+
+Each run's report groups the sites it re-checked, in this order. Each group shows up to 5 sites, then a "+N more" line.
+
+1. **Changed since last watch**: verdict or confidence changed compared with the previous run.
+2. **Inspect first**: GHOST, high confidence, and `inspection_conducted` is "No" (not yet inspected on the Mission register). Control sites are left out.
+3. **Coordinates need checking**: the site has a `location_note`.
+4. **Could not judge**: CANT_TELL.
+
+A run with no new images says "No new clear images since the last check."
+
+### Site fields
+
+Only `id`, `name`, `lat`, `lon` and `verdict` are needed. The backend and the page accept these optional fields, and ignore any that are missing or have an unexpected type: `kind` (`claim`, `lost_water`, `control`), `state`, `district`, `confidence`, `evidence` (`observed_seasons_after`, `wet_seasons_after`, `wet_seasons_before`, `valid_obs_count`, `sar_filled_seasons`), `footprint_source_detail`, `new_water_nearby` (`area_m2`, `centroid_offset_m`, `first_seen`), `location_note`, `inspection_conducted`, `thumb` (any image type), `frames`. Night Watch never builds image paths: the thumbnail is served from the `thumb` path exactly as written, and a neutral placeholder with the verdict icon is shown when there is none.
+
+### Check requests
+
+The "Request a check" link on a site opens a public GitHub issue titled `Check request: Sarovar <id>` with a fenced JSON block `{sarovar_id, state, district, lat, lon}`. The Scout reads the same objects from `requests/queue.json` (a JSON list). With the `gh` CLI installed and `GHOSTWATER_REPO=owner/name` set, `python3 backend/cli.py requests --refresh` rewrites that file from open issues labelled `check-request`. This is read-only: it runs `gh issue list` and never comments, closes or edits. Without `gh` or the variable, the file is used as it is. Requested ids that are not in the watchlist are reported as unmatched. The link only appears when `GHOSTWATER_REPO` is set.
 
 ## How it uses Kiro Crew
 
@@ -28,11 +53,12 @@ Verdicts: `ALIVE`, `PRE_EXISTING`, `GHOST`, `CANT_TELL`. The watchlist is ordere
 All under `/api/apps/ghostwater-nightwatch`, plus `/health`.
 
 - `GET /sites`: watchlist with `last_checked`, `last_verdict`, `new_scenes`, plus recent verdict changes
+- `GET /runs/latest`: latest run, stage status and counts (`queued`, `rechecked`, `moved`, `changed`, `failed`)
 - `GET /digests`: digests, newest first
 - `POST /check` with `{"max_sites": 5}`: starts Scout, Analyst, Scribe for up to N sites and returns `{"run_id": ...}`
 - `GET /runs/<id>`: run status, queue, results and digest
 
-The agents run the same stages from the command line: `python3 backend/cli.py scout|analyst|scribe`.
+The agents run the same stages from the command line: `python3 backend/cli.py requests|plan|scout|analyst|scribe`.
 
 ### Configuration
 
@@ -41,14 +67,16 @@ The agents run the same stages from the command line: `python3 backend/cli.py sc
 | `GHOSTWATER_ROOT` | `../ghostwater` next to this repo |
 | `GHOSTWATER_CLAIMS` | `$GHOSTWATER_ROOT/data/claims/assam_all.json` |
 | `GHOSTWATER_DATA` | `$GHOSTWATER_ROOT/data` if it has `sites/`, else `$GHOSTWATER_ROOT/web/public/data` |
+| `GHOSTWATER_REPO` | unset. `owner/name` of the repository that receives check requests |
+| `NIGHTWATCH_REQUESTS` | `requests/queue.json` in this app |
 
-Site results are read from `<data>/sites/<id>.json`, so the order is `GHOSTWATER_DATA/sites`, then `../ghostwater/data/sites`, then `../ghostwater/web/public/data/sites`. The watchlist also carries `inspection_conducted`, `location_agreement`, `success_story`, `new_water_nearby` and `footprint_source_detail` (null when a file lacks them).
+Site results are read from `<data>/sites/<id>.json`, so the order is `GHOSTWATER_DATA/sites`, then `../ghostwater/data/sites`, then `../ghostwater/web/public/data/sites`. The watchlist also carries the optional fields listed above (null when a file lacks them) and a `request_url` when `GHOSTWATER_REPO` is set.
 
 State is stored in `state.json` in the app data directory (`KIROCREW_APP_DATA_DIR`, default `~/.kiro/crew/apps/ghostwater-nightwatch/data`). The engine needs `uv` and the Ghostwater engine dependencies. No secrets are needed.
 
 ## Scene search through MCP (stac-mcp)
 
-Scout and Analyst use the `stac-mcp` server from the Ghostwater repo (`mcp/stac-mcp`): Scout calls `search_scenes`, Analyst calls `site_verdict` before and after the engine run. Both agents declare it under `mcpServers` in `agents/*.json`.
+Scout and Analyst use the `stac-mcp` server from the Ghostwater repo (`mcp/stac-mcp`): Scout calls `search_scenes`, Analyst calls `site_verdict` before the engine run. Both agents declare it under `mcpServers` in `agents/*.json`.
 
 - **Fallback.** If MCP is unavailable or a call returns an error, the backend searches Earth Search directly (Scout) or reads the site result file (Analyst). Each run records which path supplied scene counts (`path`: `mcp` or `direct`). Counts from different paths are never compared; the first count from a new path becomes the baseline.
 - **No absolute paths in the repo.** `agents/*.json` contain the placeholder `{{GHOSTWATER_ROOT}}`. It stands for your Ghostwater checkout (env `GHOSTWATER_ROOT`, default `../ghostwater`).
@@ -71,9 +99,10 @@ To point at another Ghostwater checkout, set `GHOSTWATER_ROOT` in the environmen
 
 ```bash
 cd backend && uv run --python 3.12 --with pytest --with hypothesis python -m pytest
+cd ui && npm test   # time formatter, Node 22.6+
 ```
 
-Unit tests cover wording, queue building, digests, STAC parsing and the pipeline with fakes. Hypothesis properties check that the verdict diff is symmetric and idempotent and that digests never contain banned words.
+Tests use fixtures only; nothing touches the network. Unit tests cover wording, queue building, digests, STAC parsing and the pipeline with fakes. Hypothesis properties check that the verdict diff is symmetric and idempotent and that digests never contain banned words.
 
 ## Standalone preview (no Crew host)
 

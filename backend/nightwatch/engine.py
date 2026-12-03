@@ -15,6 +15,7 @@ APP_ROOT = Path(__file__).resolve().parent.parent.parent
 SITE_EXTRA_FIELDS = (
     "inspection_conducted", "location_agreement", "success_story",
     "new_water_nearby", "footprint_source_detail",
+    "kind", "state", "location_note",
 )
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -53,7 +54,11 @@ def read_site(cfg: Config, site_id: str) -> Optional[dict[str, Any]]:
         mtime = path.stat().st_mtime
     except (OSError, json.JSONDecodeError):
         return None
-    if not isinstance(data, dict) or not isinstance(data.get("verdict"), list):
+    if not isinstance(data, dict):
+        return None
+    if isinstance(data.get("verdict"), str):
+        data["verdict"] = [data["verdict"]]
+    if not isinstance(data.get("verdict"), list):
         return None
     extra = {k: data.get(k) for k in SITE_EXTRA_FIELDS}
     return {
@@ -65,8 +70,8 @@ def read_site(cfg: Config, site_id: str) -> Optional[dict[str, Any]]:
         "lon": data.get("lon"),
         "thumb": data.get("thumb") if isinstance(data.get("thumb"), str) else None,
         "verdict": data["verdict"],
-        "confidence": data.get("confidence", "low"),
-        "evidence": data.get("evidence", {}),
+        "confidence": data["confidence"] if isinstance(data.get("confidence"), str) else "low",
+        "evidence": data["evidence"] if isinstance(data.get("evidence"), dict) else {},
         "result_time": datetime.fromtimestamp(mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "mtime": mtime,
     }
@@ -113,7 +118,8 @@ def run_engine(cfg: Config, site_id: str, timeout: int = 900) -> None:
 
 
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-               ".webp": "image/webp", ".svg": "image/svg+xml"}
+               ".webp": "image/webp", ".svg": "image/svg+xml", ".gif": "image/gif",
+               ".avif": "image/avif"}
 
 
 def resolve_media(cfg: Config, rel: str) -> Optional[Path]:
@@ -129,3 +135,8 @@ def resolve_media(cfg: Config, rel: str) -> Optional[Path]:
         if base in path.parents and path.suffix.lower() in IMAGE_TYPES and path.is_file():
             return path
     return None
+
+
+def requests_path() -> Path:
+    """Local check-request queue (requests/queue.json); NIGHTWATCH_REQUESTS overrides it."""
+    return Path(os.environ.get("NIGHTWATCH_REQUESTS") or APP_ROOT / "requests" / "queue.json")

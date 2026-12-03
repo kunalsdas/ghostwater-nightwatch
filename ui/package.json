@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "test": "TZ=UTC node --experimental-strip-types --no-warnings --test src/format.test.ts",
     "preview:standalone": "vite build -c vite.config.preview.ts && node preview/serve.mjs"
   },
   "dependencies": {

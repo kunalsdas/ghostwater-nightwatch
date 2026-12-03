@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Optional, Sequence
 
+from .report import build_groups, is_changed, render_text
 from .verdicts import ATTRIBUTION, evidence_line, label, plural, scrub, verdict_sentence
 
 NO_NEWS = "No new clear images since the last check."
@@ -52,12 +53,13 @@ def build_digest(
     failed = [r for r in results if r.get("status") != "ok"]
     changed = [r for r in ok if r.get("from") != r.get("to")]
     same = [r for r in ok if r.get("from") == r.get("to")]
+    groups = build_groups(ok, _change_line, extra_lines)
 
     if not results:
         headline = NO_NEWS
-        lines: list[str] = []
+        notes: list[str] = []
         if scanned:
-            lines.append(f"{plural(scanned, 'site')} checked for new imagery.")
+            notes.append(f"{plural(scanned, 'site')} checked for new imagery.")
     else:
         moved = (
             f"{plural(len(changed), 'verdict')} moved"
@@ -67,28 +69,31 @@ def build_digest(
         headline = f"{plural(len(ok), 'site')} re-checked; {moved}." if ok else (
             f"{plural(len(failed), 'site')} could not be re-checked."
         )
-        lines = []
-        for r in changed:
-            lines.append(_change_line(r))
-            lines.extend(extra_lines(r))
-        if same:
-            ids = ", ".join(r["id"] for r in same)
-            lines.append(f"Unchanged after new images: {ids}.")
-            for r in same:
-                lines.extend(extra_lines(r))
+        notes = []
+        unchanged = [r for r in same if not is_changed(r)]
+        if unchanged:
+            ids = ", ".join(r["id"] for r in unchanged)
+            notes.append(f"Unchanged after new images: {ids}.")
+            for r in unchanged:
+                notes.extend(extra_lines(r))
         if failed and ok:
             ids = ", ".join(r["id"] for r in failed)
-            lines.append(f"Could not be re-checked, will retry next run: {ids}.")
+            notes.append(f"Could not be re-checked, will retry next run: {ids}.")
         elif failed:
             ids = ", ".join(r["id"] for r in failed)
-            lines.append(f"Will retry next run: {ids}.")
+            notes.append(f"Will retry next run: {ids}.")
+    item_lines = [i["text"] for g in groups for i in g["items"] + ([{"text": g["more"]}] if g["more"] else [])]
+    lines = item_lines + notes
     headline = scrub(headline)
     lines = [scrub(x) for x in lines]
+    notes = [scrub(x) for x in notes]
     return {
         "run_id": run_id,
         "created_at": created_at,
         "headline": headline,
         "lines": lines,
-        "text": "\n".join([headline, *lines]),
+        "groups": groups,
+        "notes": notes,
+        "text": "\n".join([headline, *render_text(groups), *notes]),
         "attribution": ATTRIBUTION,
     }

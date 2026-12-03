@@ -15,7 +15,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from nightwatch import engine as eng  # noqa: E402
+from nightwatch import checkrequests  # noqa: E402
 from nightwatch import pipeline  # noqa: E402
+from nightwatch.siteview import clean_extras  # noqa: E402
 from nightwatch.store import Store, data_dir  # noqa: E402
 from nightwatch.verdicts import (ATTRIBUTION, evidence_line, normalize, priority_key,  # noqa: E402
                                  scrub, verdict_sentence)
@@ -27,22 +29,12 @@ MAX_SITES_LIMIT = 50
 DEFAULT_MAX_SITES = 5
 RUN_ID = re.compile(r"^[a-f0-9]{1,32}$")
 
+REPO = os.environ.get("GHOSTWATER_REPO") or None  # owner/name; enables "request a check" links
 CFG = eng.load_config()
 STORE = Store(data_dir() / "state.json")
 CTX = pipeline.make_ctx(CFG, STORE)
 _run_lock = threading.Lock()
 _active = {"id": None}
-
-
-def scrub_value(v):
-    """Scrub banned words from any text inside a value copied from source data."""
-    if isinstance(v, str):
-        return scrub(v)
-    if isinstance(v, dict):
-        return {k: scrub_value(x) for k, x in v.items()}
-    if isinstance(v, list):
-        return [scrub_value(x) for x in v]
-    return v
 
 
 def watchlist():
@@ -51,7 +43,7 @@ def watchlist():
     for sid, s in CTX.sites().items():
         st = state.get(sid, {})
         rows.append({
-            "id": sid, "name": scrub(s["name"]), "district": scrub(s["district"]),
+            "id": sid, "name": scrub(str(s["name"] or "")), "district": scrub(str(s["district"] or "")),
             "verdict": list(normalize(s["verdict"])),
             "confidence": s["confidence"],
             "wording": verdict_sentence(s["verdict"], s["evidence"]),
@@ -62,7 +54,8 @@ def watchlist():
             "last_verdict": st.get("last_verdict") or list(normalize(s["verdict"])),
             "new_scenes": st.get("new_scenes", 0),
             "last_error": st.get("last_error"),
-            **{k: scrub_value(s.get(k)) for k in eng.SITE_EXTRA_FIELDS},
+            **clean_extras(s),
+            "request_url": checkrequests.issue_url(REPO, {**s, **clean_extras(s)}),
         })
     rows.sort(key=lambda r: priority_key({"id": r["id"], "verdict": r["verdict"], "new_scenes": r["new_scenes"]}))
     for i, r in enumerate(rows, 1):
@@ -101,7 +94,8 @@ def latest_run_summary():
     out["counts"] = {"queued": len(run.get("queue") or []),
                      "rechecked": sum(1 for r in results if r.get("status") == "ok"),
                      "moved": sum(1 for r in results if r.get("status") == "ok" and r.get("from") != r.get("to")),
-                     "failed": sum(1 for r in results if r.get("status") != "ok")}
+                     "failed": sum(1 for r in results if r.get("status") != "ok"),
+                     "changed": sum(1 for r in results if r.get("status") == "ok" and r.get("changed", r.get("from") != r.get("to")))}
     if out["run"]["error"]:
         out["run"]["error"] = scrub(out["run"]["error"])
     return out

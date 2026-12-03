@@ -7,9 +7,11 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Optional
 
 from . import engine as eng
+from . import checkrequests
 from . import stac
 from .digest import build_digest
 from .queue import build_queue
+from .report import is_changed
 from .store import Store
 from .verdicts import diff_verdicts, normalize, priority_key, scrub
 
@@ -53,14 +55,16 @@ class Ctx:
     now: Callable[[], str] = now_iso
     mcp_search: Optional[McpSearch] = None    # search_scenes via STAC_MCP; None when unavailable
     mcp_verdict: Optional[McpVerdict] = None  # site_verdict via STAC_MCP; None when unavailable
+    requests: Callable[[], list[dict[str, Any]]] = lambda: []  # local check-request queue
 
 
 def scout_plan(ctx: Ctx, limit: int) -> list[dict[str, Any]]:
     """Sites to search (priority order) with the start date each search should use."""
     sites = ctx.sites()
     state_sites = ctx.store.load()["sites"]
+    asked = {r["sarovar_id"] for r in ctx.requests()}
     ordered = sorted(({**s, "new_scenes": state_sites.get(s["id"], {}).get("new_scenes", 0)}
-                      for s in sites.values()), key=priority_key)
+                      for s in sites.values()), key=lambda s: (s["id"] not in asked, priority_key(s)))
     return [{"id": s["id"], "lat": s["lat"], "lon": s["lon"],
              "start": stac.iso(stac.parse_dt(state_sites.get(s["id"], {}).get("last_checked")
                                              or s["result_time"]))[:10]}
@@ -72,11 +76,13 @@ def scout_stage(ctx: Ctx, max_sites: int) -> dict[str, Any]:
     sites = ctx.sites()
     state_sites = ctx.store.load()["sites"]
     preferred = PATH_MCP if ctx.mcp_search else PATH_DIRECT
+    requests = ctx.requests()
+    asked = {r["sarovar_id"] for r in requests}
     ordered = sorted(
         ({**s, "new_scenes": comparable_count(
             state_sites.get(s["id"], {}).get("new_scenes"),
             state_sites.get(s["id"], {}).get("count_path"), preferred)} for s in sites.values()),
-        key=priority_key,
+        key=lambda s: (s["id"] not in asked, priority_key(s)),  # requested sites are searched first
     )
     found: dict[str, int] = {}
     paths: dict[str, str] = {}
@@ -124,8 +130,13 @@ def scout_stage(ctx: Ctx, max_sites: int) -> dict[str, Any]:
 
     ctx.store.update(apply)
     queue = build_queue(sites.values(), found, max_sites)
+    for q in queue:
+        if q["id"] in asked:
+            q["requested"] = True
     return {"created_at": stamp, "scanned": scanned, "queue": queue, "errors": errors,
-            "path": run_path(paths), "site_paths": paths}
+            "path": run_path(paths), "site_paths": paths,
+            "requests": {"matched": sorted(asked & set(sites)),
+                         "unmatched": sorted(asked - set(sites))}}
 
 
 def analyst_stage(ctx: Ctx, queue: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -136,6 +147,7 @@ def analyst_stage(ctx: Ctx, queue: list[Mapping[str, Any]]) -> list[dict[str, An
         before = ctx.read_site(sid)
         prev = normalize(before["verdict"]) if before else ()
         before_source = "file"
+        prev_conf = before.get("confidence") if before else None
         if ctx.mcp_verdict:
             try:
                 mv = ctx.mcp_verdict(sid)
@@ -161,8 +173,10 @@ def analyst_stage(ctx: Ctx, queue: list[Mapping[str, Any]]) -> list[dict[str, An
             "change": diff_verdicts(prev, new),
             "evidence": after.get("evidence", {}), "confidence": after.get("confidence", "low"),
             "before_source": before_source, "after_source": "file",
+            "from_confidence": prev_conf,
             **{k: after.get(k) for k in eng.SITE_EXTRA_FIELDS},
         })
+        results[-1]["changed"] = is_changed(results[-1])
     stamp = ctx.now()
 
     def apply(state: dict[str, Any]) -> None:
@@ -220,7 +234,7 @@ def execute_run(ctx: Ctx, run_id: str, max_sites: int) -> None:
         scouted = scout_stage(ctx, max_sites)
         _step(ctx, run_id, "scout", "done")
         _patch(ctx, run_id, queue=scouted["queue"], scout_errors=scouted["errors"],
-               path=scouted["path"], site_paths=scouted["site_paths"])
+               path=scouted["path"], site_paths=scouted["site_paths"], requests=scouted["requests"])
         _step(ctx, run_id, "analyst", "running")
         results = analyst_stage(ctx, scouted["queue"])
         _step(ctx, run_id, "analyst", "done")
@@ -240,4 +254,5 @@ def make_ctx(cfg: eng.Config, store: Store) -> Ctx:
         sites=lambda: eng.list_sites(cfg),
         read_site=lambda sid: eng.read_site(cfg, sid),
         run_engine=lambda sid: eng.run_engine(cfg, sid),
+        requests=lambda: checkrequests.load_queue(eng.requests_path()),
     )

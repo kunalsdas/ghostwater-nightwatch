@@ -1,6 +1,7 @@
 import { useAppApi } from '@kirocrew/app-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
+import { formatLastWatch, formatNextWatch } from './format'
 
 const BASE = '/api/apps/ghostwater-nightwatch'
 const ATTRIBUTION = 'Contains modified Copernicus Sentinel data 2017–2026'
@@ -35,18 +36,26 @@ interface Site {
   new_scenes: number
   last_error: string | null
   priority: number
-  thumb_url: string | null
-  inspection_conducted: 'Yes' | 'No' | null
-  location_agreement: { pdf_vs_portal_m: number | null; used: 'portal' | 'pdf' } | null
-  success_story: boolean | null
-  new_water_nearby: { area_m2: number; centroid_offset_m: number } | null
-  footprint_source_detail: string | null
+  thumb_url?: string | null
+  kind?: 'claim' | 'lost_water' | 'control' | null
+  state?: string | null
+  inspection_conducted?: 'Yes' | 'No' | null
+  location_note?: string | null
+  location_agreement?: { pdf_vs_portal_m: number | null; used: 'portal' | 'pdf' | null } | null
+  success_story?: boolean | null
+  new_water_nearby?: { area_m2: number | null; centroid_offset_m: number | null; first_seen: string | null } | null
+  footprint_source_detail?: string | null
+  request_url?: string | null
 }
 interface Change { site_id: string; name: string; at: string; from: string[]; to: string[]; new_scenes: number }
-interface Digest { run_id: string; created_at: string; headline: string; lines: string[]; attribution: string }
+interface ReportGroup { key: string; title: string; total: number; items: { id: string; text: string }[]; more: string | null }
+interface Digest {
+  run_id: string; created_at: string; headline: string; lines: string[]; attribution: string
+  groups?: ReportGroup[]; notes?: string[]
+}
 interface Run { id: string; status: string; path?: 'mcp' | 'direct' | null; error: string | null }
 interface Stage { name: StageName; status: StageStatus; items: number; path: 'mcp' | 'direct' | null; at: string | null }
-interface Counts { queued: number; rechecked: number; moved: number; failed: number }
+interface Counts { queued: number; rechecked: number; moved: number; failed: number; changed?: number }
 interface Latest {
   run: (Run & { started_at: string | null; finished_at: string | null }) | null
   stages: Stage[]
@@ -170,19 +179,45 @@ function VerdictTag({ v }: { v: string }) {
   )
 }
 
+const NOT_INSPECTED_CHIP = 'not yet inspected on the Mission register'
+
 function chipsFor(s: Site): string[] {
   const out: string[] = []
-  if (s.inspection_conducted === 'No') out.push('Not yet inspected')
-  if (s.new_water_nearby) out.push(`New water nearby · ${Math.round(s.new_water_nearby.centroid_offset_m)} m`)
+  if (s.inspection_conducted === 'No') out.push(NOT_INSPECTED_CHIP)
+  if (s.kind === 'control') out.push('Control site')
   const d = s.location_agreement?.pdf_vs_portal_m
   if (typeof d === 'number' && d > 150) out.push(`Location sources differ · ${Math.round(d)} m`)
   if (s.success_story) out.push('Mission success story')
   return out
 }
 
+const hasOffset = (s: Site): s is Site & { new_water_nearby: { centroid_offset_m: number } } =>
+  typeof s.new_water_nearby?.centroid_offset_m === 'number'
+
+function VerdictIcon({ v, size = 22 }: { v: string | undefined; size?: number }) {
+  const common = { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true }
+  if (v === 'GHOST') {
+    return <svg {...common}><path d="M5 21V11a7 7 0 0 1 14 0v10l-3-2-2 2-2-2-2 2-2-2z" strokeDasharray="3 2" /><circle cx="9.5" cy="11" r="1" /><circle cx="14.5" cy="11" r="1" /></svg>
+  }
+  if (v === 'ALIVE') return <svg {...common}><path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z" /></svg>
+  if (v === 'PRE_EXISTING') return <svg {...common}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>
+  return <svg {...common}><circle cx="12" cy="12" r="9" /><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01" /></svg>
+}
+
+/** Satellite thumbnail, or a neutral placeholder with the verdict icon when there is none (or it fails to load). */
 function Thumb({ s }: { s: Site }) {
-  const box: CSSProperties = { width: 48, height: 48, borderRadius: 6, border: `1px solid ${C.line}`, flex: '0 0 48px', objectFit: 'cover', background: '#0C1118' }
-  return s.thumb_url ? <img src={s.thumb_url} alt={`Satellite thumbnail of ${s.name}`} width={48} height={48} style={box} /> : <div style={box} aria-hidden="true" />
+  const [failed, setFailed] = useState(false)
+  const box: CSSProperties = { width: 48, height: 48, borderRadius: 6, border: `1px solid ${C.line}`, flex: '0 0 48px', background: '#0C1118' }
+  if (!s.thumb_url || failed) {
+    const v = s.verdict[0]
+    return (
+      <div role="img" aria-label={`No thumbnail for ${s.name || s.id}`} title="No thumbnail available"
+        style={{ ...box, display: 'flex', alignItems: 'center', justifyContent: 'center', color: v ? verdictColor(v) : C.dim }}>
+        <VerdictIcon v={v} />
+      </div>
+    )
+  }
+  return <img src={s.thumb_url} alt={`Satellite thumbnail of ${s.name || s.id}`} width={48} height={48} style={{ ...box, objectFit: 'cover' }} onError={() => setFailed(true)} />
 }
 
 function SiteRow({ s, change }: { s: Site; change: Change | undefined }) {
@@ -206,12 +241,22 @@ function SiteRow({ s, change }: { s: Site; change: Change | undefined }) {
         </div>
         <div>{s.wording}</div>
         <div style={{ color: C.dim, fontSize: 12 }}>{s.evidence_line}</div>
+        {hasOffset(s) && (
+          <div style={{ fontSize: 12, marginTop: 4 }}>New water found {Math.round(s.new_water_nearby.centroid_offset_m)} m from the registered point</div>
+        )}
+        {s.location_note && <div style={{ color: C.before, fontSize: 12, marginTop: 4 }}>{s.location_note}</div>}
         {chips.length > 0 && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>{chips.map((c) => <Chip key={c}>{c}</Chip>)}</div>}
         {s.last_error && <div style={{ color: C.before, fontSize: 12, marginTop: 6 }}>Last re-check failed: {s.last_error}</div>}
       </div>
       <div style={{ textAlign: 'right', fontSize: 12, color: C.dim, flex: '0 0 130px' }}>
         <div>{s.new_scenes} new {s.new_scenes === 1 ? 'scene' : 'scenes'}</div>
         <div>Checked {s.last_checked ? fmt(s.last_checked) : 'not yet'}</div>
+        {s.request_url && (
+          <a href={s.request_url} target="_blank" rel="noopener noreferrer" style={{ color: C.water, display: 'inline-block', marginTop: 6 }}
+            title="Opens a public GitHub issue asking for a new check of this site">
+            Request a check
+          </a>
+        )}
       </div>
     </li>
   )
@@ -245,11 +290,22 @@ function NightReport({ digest, counts, runId }: { digest: Digest | null; counts:
           {counts.failed > 0 && <Chip>{counts.failed} to retry</Chip>}
         </div>
       )}
-      <ul style={{ margin: 0, padding: 0, listStyle: 'none' }}>
-        {digest.lines.map((l, i) => (
-          <li key={i} style={{ padding: '6px 0 6px 14px', color: C.dim, borderLeft: `2px solid ${C.water}`, marginBottom: 6 }}>{l}</li>
-        ))}
-      </ul>
+      {(digest.groups ?? []).map((g) => (
+        <section key={g.key} style={{ marginBottom: 12 }} aria-label={g.title}>
+          <div style={{ fontSize: 12, letterSpacing: 1.4, textTransform: 'uppercase', color: C.text, marginBottom: 6 }}>
+            {g.title} <span style={{ color: C.dim }}>· {g.total}</span>
+          </div>
+          <ul style={{ margin: 0, padding: 0, listStyle: 'none' }}>
+            {g.items.map((it, i) => (
+              <li key={`${it.id}-${i}`} style={{ padding: '6px 0 6px 14px', color: C.dim, borderLeft: `2px solid ${C.water}`, marginBottom: 6 }}>{it.text}</li>
+            ))}
+            {g.more && <li style={{ padding: '2px 0 2px 14px', color: C.dim }}>{g.more}</li>}
+          </ul>
+        </section>
+      ))}
+      {(digest.groups ? digest.notes ?? [] : digest.lines).map((l, i) => (
+        <div key={`n${i}`} style={{ padding: '4px 0 4px 14px', color: C.dim }}>{l}</div>
+      ))}
     </div>
   )
 }
@@ -261,7 +317,13 @@ export default function GhostwaterNightWatch() {
   const [latest, setLatest] = useState<Latest | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
+  const [now, setNow] = useState(() => new Date())
   const timer = useRef<number | null>(null)
+
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(new Date()), 30_000)
+    return () => window.clearInterval(t)
+  }, [])
 
   const load = useCallback(async (): Promise<Latest | null> => {
     try {
@@ -312,7 +374,9 @@ export default function GhostwaterNightWatch() {
   const stages: Stage[] = latest?.stages ?? []
   const lastStart = latest?.run?.started_at
   const next = lastStart ? new Date(new Date(lastStart).getTime() + (latest?.schedule_seconds ?? 604800) * 1000) : null
-  const nextText = next && !Number.isNaN(next.getTime()) ? fmt(next.toISOString()) : 'with the next weekly run'
+  const lastAt = latest?.run?.finished_at ?? lastStart
+  const nextText = formatNextWatch(next, now)
+  const lastText = formatLastWatch(lastAt ? new Date(lastAt) : null, now, latest?.counts?.rechecked ?? 0, latest?.counts?.changed ?? latest?.counts?.moved ?? 0)
   const lastChange = new Map<string, Change>()
   if (data) {
     for (const s of data.sites) {
@@ -329,8 +393,9 @@ export default function GhostwaterNightWatch() {
           <h1 style={{ margin: 0, fontFamily: DISPLAY, fontWeight: 600, fontSize: 34, letterSpacing: 1.5, lineHeight: 1 }}>
             GHOSTWATER <span style={{ color: C.water }}>· Night Watch</span>
           </h1>
-          <div style={{ color: C.dim, marginTop: 8 }}>
-            Next scheduled run (weekly): <span style={{ color: C.text }}>{nextText}</span>
+          <div style={{ color: C.dim, marginTop: 8, display: 'grid', gap: 2 }}>
+            <span style={{ color: C.text }}>{nextText}</span>
+            <span>{lastText}</span>
           </div>
         </div>
         <button
