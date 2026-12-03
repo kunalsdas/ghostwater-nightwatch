@@ -1,0 +1,40 @@
+{
+  "name": "ghostwater-nightwatch",
+  "version": "0.1.0",
+  "displayName": "Ghostwater Nightwatch",
+  "description": "A Kiro Crew app: Ghostwater Nightwatch",
+  "author": "ksdas",
+  "iconPath": "assets/icon.png",
+  "agents": [
+    "agents/sample-agent.json"
+  ],
+  "skills": [
+    "skills/sample-skill"
+  ],
+  "tags": [],
+  "backend": {
+    "entryPoint": "backend/server.py",
+    "port": "auto",
+    "healthCheck": "/health"
+  },
+  "ui": {
+    "entry": "dist/index.mjs",
+    "pages": [
+      {
+        "route": "/apps/ghostwater-nightwatch",
+        "label": "Ghostwater Nightwatch",
+        "icon": "Package"
+      }
+    ]
+  },
+  "crons": [
+    {
+      "name": "ghostwater-nightwatch-check",
+      "every": 300,
+      "message": "Run periodic check for Ghostwater Nightwatch"
+    }
+  ],
+  "permissions": {
+    "cron": true
+  }
+}
