@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
@@ -55,6 +56,8 @@ def watchlist():
             "confidence": s["confidence"],
             "wording": verdict_sentence(s["verdict"], s["evidence"]),
             "evidence_line": evidence_line(s["evidence"], s["confidence"]),
+            "thumb_url": (f"{BASE}/media/{s['thumb'].lstrip('/')}"
+                          if s.get("thumb") and eng.resolve_media(CFG, s["thumb"]) else None),
             "last_checked": st.get("last_checked"),
             "last_verdict": st.get("last_verdict") or list(normalize(s["verdict"])),
             "new_scenes": st.get("new_scenes", 0),
@@ -65,6 +68,43 @@ def watchlist():
     for i, r in enumerate(rows, 1):
         r["priority"] = i
     return rows
+
+
+SCHEDULE_SECONDS = 604800  # weekly cron in app.json
+
+
+def latest_run_summary():
+    """Latest run plus one status row per agent stage, built from the stored run record."""
+    runs = list(STORE.load()["runs"].values())
+    run = max(runs, key=lambda r: r.get("started_at") or "") if runs else None
+    out = {"run": None, "stages": [], "schedule_seconds": SCHEDULE_SECONDS}
+    if not run:
+        return out
+    steps = {s["name"]: s["status"] for s in run.get("steps", [])}
+    results = run.get("results") or []
+    failed = run.get("status") == "failed"
+    order = ["scout", "analyst", "scribe"]
+    items = {"scout": len(run.get("queue") or []), "analyst": len(results),
+             "scribe": len((run.get("digest") or {}).get("lines") or [])}
+    mcp_seen = any(r.get("before_source") == "mcp" for r in results)
+    paths = {"scout": run.get("path"), "analyst": ("mcp" if mcp_seen else "direct") if results else None,
+             "scribe": None}
+    for i, name in enumerate(order):
+        status = steps.get(name, "idle")
+        if failed and status == "running":
+            status = "failed"
+        elif failed and status == "idle" and (i == 0 or steps.get(order[i - 1]) == "done"):
+            status = "failed"
+        out["stages"].append({"name": name, "status": status, "items": items[name],
+                              "path": paths[name], "at": run.get("finished_at") or run.get("started_at")})
+    out["run"] = {k: run.get(k) for k in ("id", "status", "started_at", "finished_at", "path", "error")}
+    out["counts"] = {"queued": len(run.get("queue") or []),
+                     "rechecked": sum(1 for r in results if r.get("status") == "ok"),
+                     "moved": sum(1 for r in results if r.get("status") == "ok" and r.get("from") != r.get("to")),
+                     "failed": sum(1 for r in results if r.get("status") != "ok")}
+    if out["run"]["error"]:
+        out["run"]["error"] = scrub(out["run"]["error"])
+    return out
 
 
 def start_check(max_sites):
@@ -113,6 +153,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == f"{BASE}/digests":
             return self._json(200, {"digests": list(reversed(STORE.load()["digests"])),
                                     "attribution": ATTRIBUTION})
+        if p == f"{BASE}/runs/latest":
+            return self._json(200, latest_run_summary())
+        if p.startswith(f"{BASE}/media/"):
+            return self._media(urllib.parse.unquote(p[len(f"{BASE}/media/"):]))
         m = re.fullmatch(re.escape(BASE) + r"/runs/([^/]+)", p)
         if m:
             run = STORE.load()["runs"].get(m.group(1)) if RUN_ID.match(m.group(1)) else None
@@ -144,6 +188,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": f"max_sites must be 1 to {MAX_SITES_LIMIT}"})
         run_id, started = start_check(n)
         self._json(202, {"run_id": run_id, "started": started})
+
+    def _media(self, rel):
+        path = eng.resolve_media(CFG, rel)
+        if path is None:
+            return self._json(404, {"error": "not found"})
+        raw = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", eng.IMAGE_TYPES[path.suffix.lower()])
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "max-age=300")
+        self._cors()
+        self.end_headers()
+        self.wfile.write(raw)
 
     def _json(self, code, data):
         raw = json.dumps(data).encode()

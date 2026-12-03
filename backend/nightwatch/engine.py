@@ -63,6 +63,7 @@ def read_site(cfg: Config, site_id: str) -> Optional[dict[str, Any]]:
         "district": data.get("district", ""),
         "lat": data.get("lat"),
         "lon": data.get("lon"),
+        "thumb": data.get("thumb") if isinstance(data.get("thumb"), str) else None,
         "verdict": data["verdict"],
         "confidence": data.get("confidence", "low"),
         "evidence": data.get("evidence", {}),
@@ -109,3 +110,22 @@ def run_engine(cfg: Config, site_id: str, timeout: int = 900) -> None:
     after_mtime = before.stat().st_mtime if before.exists() else 0.0
     if after_mtime <= before_mtime:
         raise RuntimeError("engine did not update the site result (id missing from claims file?)")
+
+
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+               ".webp": "image/webp", ".svg": "image/svg+xml"}
+
+
+def resolve_media(cfg: Config, rel: str) -> Optional[Path]:
+    """Map a thumb path from site JSON to an image file inside the data dir, or None."""
+    if not rel or "\x00" in rel:
+        return None
+    base = cfg.data.resolve()
+    rel = rel.lstrip("/")
+    for cand in (rel, rel[5:] if rel.startswith("data/") else None):
+        if not cand:
+            continue
+        path = (base / cand).resolve()
+        if base in path.parents and path.suffix.lower() in IMAGE_TYPES and path.is_file():
+            return path
+    return None

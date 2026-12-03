@@ -1,6 +1,6 @@
 import { useAppApi } from '@kirocrew/app-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 
 const BASE = '/api/apps/ghostwater-nightwatch'
 const ATTRIBUTION = 'Contains modified Copernicus Sentinel data 2017–2026'
@@ -10,11 +10,17 @@ const C = {
   water: '#00E5FF',
   alive: '#3DFFA8',
   ghost: 'rgba(220,235,255,0.55)',
+  before: '#FFB547',
   text: '#DCEBFF',
   dim: 'rgba(220,235,255,0.6)',
   line: 'rgba(220,235,255,0.14)',
   panel: 'rgba(220,235,255,0.04)',
 }
+const DISPLAY = "'Cormorant Garamond', Georgia, 'Times New Roman', serif"
+const BODY = "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif"
+
+type StageName = 'scout' | 'analyst' | 'scribe'
+type StageStatus = 'idle' | 'running' | 'done' | 'failed'
 
 interface Site {
   id: string
@@ -29,186 +35,330 @@ interface Site {
   new_scenes: number
   last_error: string | null
   priority: number
+  thumb_url: string | null
   inspection_conducted: 'Yes' | 'No' | null
   location_agreement: { pdf_vs_portal_m: number | null; used: 'portal' | 'pdf' } | null
   success_story: boolean | null
-  new_water_nearby: {
-    area_m2: number
-    centroid_offset_m: number
-    first_seen: string
-    before_frequency: number
-    after_frequency: number
-  } | null
+  new_water_nearby: { area_m2: number; centroid_offset_m: number } | null
   footprint_source_detail: string | null
 }
 interface Change { site_id: string; name: string; at: string; from: string[]; to: string[]; new_scenes: number }
 interface Digest { run_id: string; created_at: string; headline: string; lines: string[]; attribution: string }
-interface Run { id: string; status: string; path?: 'mcp' | 'direct' | null; steps: { name: string; status: string }[]; error: string | null }
+interface Run { id: string; status: string; path?: 'mcp' | 'direct' | null; error: string | null }
+interface Stage { name: StageName; status: StageStatus; items: number; path: 'mcp' | 'direct' | null; at: string | null }
+interface Counts { queued: number; rechecked: number; moved: number; failed: number }
+interface Latest {
+  run: (Run & { started_at: string | null; finished_at: string | null }) | null
+  stages: Stage[]
+  counts?: Counts
+  schedule_seconds: number
+}
 interface SitesResponse { sites: Site[]; changes: Change[] }
 
-const label = (v: string[]): string => (v.length ? v.join(' + ') : 'NONE')
+const VERDICT_LABEL: Record<string, string> = {
+  ALIVE: 'Water confirmed',
+  GHOST: 'No water seen',
+  PRE_EXISTING: 'Water before 2022',
+  CANT_TELL: "Can't tell",
+}
+const verdictLabel = (v: string[]): string => (v.length ? v.map((x) => VERDICT_LABEL[x] ?? x).join(' + ') : 'No verdict')
+const verdictColor = (v: string): string =>
+  v === 'ALIVE' ? C.alive : v === 'PRE_EXISTING' ? C.before : v === 'GHOST' ? C.ghost : C.dim
 
-function verdictStyle(v: string): CSSProperties {
-  if (v === 'ALIVE') return { color: C.alive, border: `1px solid ${C.alive}` }
-  if (v === 'GHOST') return { color: C.ghost, border: `1px dashed ${C.ghost}` }
-  if (v === 'PRE_EXISTING') return { color: C.water, border: `1px solid ${C.water}` }
-  return { color: C.dim, border: `1px solid ${C.line}` }
+const STAGES: { name: StageName; title: string; role: string }[] = [
+  { name: 'scout', title: 'Scout', role: 'Finds new scenes' },
+  { name: 'analyst', title: 'Analyst', role: 'Re-runs the engine' },
+  { name: 'scribe', title: 'Scribe', role: 'Writes the report' },
+]
+const STATUS_COLOR: Record<StageStatus, string> = { idle: C.dim, running: C.water, done: C.alive, failed: C.before }
+
+const fmt = (iso: string | null | undefined): string => {
+  if (!iso) return 'not yet'
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-function Badge({ v }: { v: string }) {
+const CSS = `
+@font-face{font-family:'Cormorant Garamond';font-weight:600;font-style:normal;font-display:swap;
+  src:url('/fonts/cormorant-garamond-latin-600-normal.woff2') format('woff2')}
+.gw-root *{box-sizing:border-box}
+.gw-flow{stroke-dasharray:6 6;animation:gw-dash 0.8s linear infinite}
+.gw-pulse{animation:gw-pulse 1.4s ease-in-out infinite}
+.gw-spin{animation:gw-spin 0.9s linear infinite}
+.gw-row:hover{background:rgba(0,229,255,0.04)}
+@keyframes gw-dash{to{stroke-dashoffset:-12}}
+@keyframes gw-pulse{50%{opacity:.35}}
+@keyframes gw-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce){.gw-flow,.gw-pulse,.gw-spin{animation:none}}
+`
+
+const card: CSSProperties = { background: C.panel, border: `1px solid ${C.line}`, borderRadius: 10, padding: 18, marginBottom: 20 }
+const h2: CSSProperties = { margin: '0 0 14px', fontSize: 12, letterSpacing: 2.4, textTransform: 'uppercase', color: C.water, fontWeight: 600 }
+
+function Spinner() {
   return (
-    <span style={{ ...verdictStyle(v), borderRadius: 4, padding: '1px 7px', fontSize: 11, marginRight: 4, whiteSpace: 'nowrap' }}>
-      {v}
+    <svg className="gw-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.3" strokeWidth="3" />
+      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+function Connector({ active, done }: { active: boolean; done: boolean }) {
+  const color = active ? C.water : done ? C.alive : C.line
+  return (
+    <svg width="64" height="12" viewBox="0 0 64 12" style={{ flex: '0 0 auto' }} aria-hidden="true">
+      <line className={active ? 'gw-flow' : undefined} x1="2" y1="6" x2="54" y2="6" stroke={color} strokeWidth="2" strokeLinecap="round" />
+      <path d="M52 1l8 5-8 5" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function PipelineStrip({ stages }: { stages: Stage[] }) {
+  const by = new Map(stages.map((s) => [s.name, s]))
+  return (
+    <div style={{ ...card, display: 'flex', alignItems: 'stretch', gap: 8, flexWrap: 'wrap' }} aria-label="Agent pipeline">
+      {STAGES.map((def, i) => {
+        const s = by.get(def.name)
+        const status: StageStatus = s?.status ?? 'idle'
+        const col = STATUS_COLOR[status]
+        const prev = i > 0 ? by.get(STAGES[i - 1].name) : undefined
+        return (
+          <div key={def.name} style={{ display: 'contents' }}>
+            {i > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center' }}>
+                <Connector active={status === 'running'} done={prev?.status === 'done' && status !== 'idle'} />
+              </div>
+            )}
+            <div style={{ flex: '1 1 200px', border: `1px solid ${status === 'idle' ? C.line : col}`, borderRadius: 10, padding: '12px 14px', minWidth: 190 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontFamily: DISPLAY, fontSize: 22, fontWeight: 600 }}>{def.title}</span>
+                <span style={{ color: col, fontSize: 11, textTransform: 'uppercase', letterSpacing: 1.4, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span className={status === 'running' ? 'gw-pulse' : undefined} style={{ width: 8, height: 8, borderRadius: '50%', background: col, display: 'inline-block' }} />
+                  {status}
+                </span>
+              </div>
+              <div style={{ color: C.dim, fontSize: 12, marginBottom: 8 }}>{def.role}</div>
+              <div style={{ fontSize: 12, color: C.dim, display: 'grid', gap: 2 }}>
+                <span>Last run: <span style={{ color: C.text }}>{fmt(s?.at)}</span></span>
+                <span>Processed: <span style={{ color: C.text }}>{s ? s.items : 0} {def.name === 'scribe' ? 'report lines' : 'sites'}</span></span>
+                <span>Data path: <span style={{ color: C.text }}>{s?.path === 'mcp' ? 'MCP' : s?.path === 'direct' ? 'Direct' : def.name === 'scribe' ? 'Local' : '–'}</span></span>
+              </div>
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+function Chip({ children }: { children: ReactNode }) {
+  return (
+    <span style={{ border: `1px solid ${C.line}`, color: C.dim, borderRadius: 999, padding: '1px 9px', fontSize: 11, whiteSpace: 'nowrap' }}>
+      {children}
     </span>
   )
 }
 
-const card: CSSProperties = { background: C.panel, border: `1px solid ${C.line}`, borderRadius: 8, padding: 16, marginBottom: 20 }
-const h2: CSSProperties = { margin: '0 0 12px', fontSize: 13, letterSpacing: 2, textTransform: 'uppercase', color: C.water, fontWeight: 600 }
-const th: CSSProperties = { textAlign: 'left', padding: '6px 8px', color: C.dim, fontWeight: 500, borderBottom: `1px solid ${C.line}` }
-const td: CSSProperties = { padding: '8px', borderBottom: `1px solid ${C.line}`, verticalAlign: 'top' }
+function VerdictTag({ v }: { v: string }) {
+  const col = verdictColor(v)
+  return (
+    <span style={{ color: col, border: `1px ${v === 'GHOST' ? 'dashed' : 'solid'} ${col}`, borderRadius: 4, padding: '1px 8px',
+      fontFamily: DISPLAY, fontSize: 17, fontWeight: 600, whiteSpace: 'nowrap' }}>
+      {VERDICT_LABEL[v] ?? v}
+    </span>
+  )
+}
+
+function chipsFor(s: Site): string[] {
+  const out: string[] = []
+  if (s.inspection_conducted === 'No') out.push('Not yet inspected')
+  if (s.new_water_nearby) out.push(`New water nearby · ${Math.round(s.new_water_nearby.centroid_offset_m)} m`)
+  const d = s.location_agreement?.pdf_vs_portal_m
+  if (typeof d === 'number' && d > 150) out.push(`Location sources differ · ${Math.round(d)} m`)
+  if (s.success_story) out.push('Mission success story')
+  return out
+}
+
+function Thumb({ s }: { s: Site }) {
+  const box: CSSProperties = { width: 48, height: 48, borderRadius: 6, border: `1px solid ${C.line}`, flex: '0 0 48px', objectFit: 'cover', background: '#0C1118' }
+  return s.thumb_url ? <img src={s.thumb_url} alt={`Satellite thumbnail of ${s.name}`} width={48} height={48} style={box} /> : <div style={box} aria-hidden="true" />
+}
+
+function SiteRow({ s, change }: { s: Site; change: Change | undefined }) {
+  const chips = chipsFor(s)
+  return (
+    <li className="gw-row" style={{ display: 'flex', gap: 14, padding: '12px 8px', borderBottom: `1px solid ${C.line}`, alignItems: 'flex-start' }}>
+      <div style={{ width: 26, color: C.dim, fontSize: 12, paddingTop: 4 }} title="Inspection priority">{s.priority}</div>
+      <Thumb s={s} />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <strong>{s.id}</strong>
+          <span style={{ color: C.dim }}>{s.name}{s.district ? `, ${s.district}` : ''}</span>
+        </div>
+        <div style={{ margin: '6px 0', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          {s.verdict.map((v) => <VerdictTag key={v} v={v} />)}
+          {change && (
+            <span style={{ color: C.water, fontSize: 12 }} title={`Changed ${fmt(change.at)}`}>
+              {verdictLabel(change.from)} → {verdictLabel(change.to)}
+            </span>
+          )}
+        </div>
+        <div>{s.wording}</div>
+        <div style={{ color: C.dim, fontSize: 12 }}>{s.evidence_line}</div>
+        {chips.length > 0 && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>{chips.map((c) => <Chip key={c}>{c}</Chip>)}</div>}
+        {s.last_error && <div style={{ color: C.before, fontSize: 12, marginTop: 6 }}>Last re-check failed: {s.last_error}</div>}
+      </div>
+      <div style={{ textAlign: 'right', fontSize: 12, color: C.dim, flex: '0 0 130px' }}>
+        <div>{s.new_scenes} new {s.new_scenes === 1 ? 'scene' : 'scenes'}</div>
+        <div>Checked {s.last_checked ? fmt(s.last_checked) : 'not yet'}</div>
+      </div>
+    </li>
+  )
+}
+
+function NightReport({ digest, counts, runId }: { digest: Digest | null; counts: Counts | undefined; runId: string | undefined }) {
+  if (!digest) {
+    return (
+      <div style={card}>
+        <h2 style={h2}>Night report</h2>
+        <div style={{ fontFamily: DISPLAY, fontSize: 22 }}>No report yet.</div>
+        <div style={{ color: C.dim, marginTop: 6 }}>
+          On the next weekly run, Scout looks for new clear Sentinel-2 images, Analyst re-checks only the sites that have some, and Scribe writes the report here.
+          You can also run the night watch now.
+        </div>
+      </div>
+    )
+  }
+  const showCounts = counts !== undefined && runId === digest.run_id
+  return (
+    <div style={{ ...card, borderColor: 'rgba(0,229,255,0.35)', background: 'linear-gradient(180deg, rgba(0,229,255,0.06), rgba(220,235,255,0.02))' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+        <h2 style={h2}>Night report</h2>
+        <span style={{ color: C.dim, fontSize: 12 }}>{fmt(digest.created_at)}</span>
+      </div>
+      <div style={{ fontFamily: DISPLAY, fontSize: 26, lineHeight: 1.2, marginBottom: 10 }}>{digest.headline}</div>
+      {showCounts && counts && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+          <Chip>{counts.queued} queued</Chip><Chip>{counts.rechecked} re-checked</Chip>
+          <Chip>{counts.moved} verdict{counts.moved === 1 ? '' : 's'} moved</Chip>
+          {counts.failed > 0 && <Chip>{counts.failed} to retry</Chip>}
+        </div>
+      )}
+      <ul style={{ margin: 0, padding: 0, listStyle: 'none' }}>
+        {digest.lines.map((l, i) => (
+          <li key={i} style={{ padding: '6px 0 6px 14px', color: C.dim, borderLeft: `2px solid ${C.water}`, marginBottom: 6 }}>{l}</li>
+        ))}
+      </ul>
+    </div>
+  )
+}
 
 export default function GhostwaterNightWatch() {
   const api = useAppApi()
   const [data, setData] = useState<SitesResponse | null>(null)
   const [digest, setDigest] = useState<Digest | null>(null)
-  const [run, setRun] = useState<Run | null>(null)
+  const [latest, setLatest] = useState<Latest | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [starting, setStarting] = useState(false)
   const timer = useRef<number | null>(null)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<Latest | null> => {
     try {
-      const [s, d] = await Promise.all([
+      const [s, d, l] = await Promise.all([
         api.get<SitesResponse>(`${BASE}/sites`),
         api.get<{ digests: Digest[] }>(`${BASE}/digests`),
+        api.get<Latest>(`${BASE}/runs/latest`),
       ])
       setData(s)
       setDigest(d.digests[0] ?? null)
+      setLatest(l)
       setError(null)
+      return l
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load the watchlist.')
+      return null
     }
   }, [api])
 
-  useEffect(() => {
-    void load()
-    return () => { if (timer.current) window.clearTimeout(timer.current) }
+  const poll = useCallback(() => {
+    if (timer.current) window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(async () => {
+      const l = await load()
+      if (l?.run && (l.run.status === 'queued' || l.run.status === 'running')) poll()
+    }, 1500)
   }, [load])
 
-  const poll = useCallback((id: string) => {
-    timer.current = window.setTimeout(async () => {
-      try {
-        const r = await api.get<Run>(`${BASE}/runs/${id}`)
-        setRun(r)
-        if (r.status === 'queued' || r.status === 'running') poll(id)
-        else void load()
-      } catch (e) {
-        setError(e instanceof Error ? e.message : 'Could not read the run.')
-      }
-    }, 1500)
-  }, [api, load])
+  useEffect(() => {
+    void load().then((l) => { if (l?.run && (l.run.status === 'queued' || l.run.status === 'running')) poll() })
+    return () => { if (timer.current) window.clearTimeout(timer.current) }
+  }, [load, poll])
 
   const start = async () => {
     setError(null)
+    setStarting(true)
     try {
-      const res = await api.post<{ run_id: string }>(`${BASE}/check`, { max_sites: 5 })
-      setRun({ id: res.run_id, status: 'queued', steps: [], error: null })
-      poll(res.run_id)
+      await api.post<{ run_id: string }>(`${BASE}/check`, { max_sites: 5 })
+      await load()
+      poll()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not start the check.')
+    } finally {
+      setStarting(false)
     }
   }
 
-  const busy = run !== null && (run.status === 'queued' || run.status === 'running')
+  const busy = starting || latest?.run?.status === 'queued' || latest?.run?.status === 'running'
+  const stages: Stage[] = latest?.stages ?? []
+  const lastStart = latest?.run?.started_at
+  const next = lastStart ? new Date(new Date(lastStart).getTime() + (latest?.schedule_seconds ?? 604800) * 1000) : null
+  const nextText = next && !Number.isNaN(next.getTime()) ? fmt(next.toISOString()) : 'with the next weekly run'
+  const lastChange = new Map<string, Change>()
+  if (data) {
+    for (const s of data.sites) {
+      const c = data.changes.find((x) => x.site_id === s.id)
+      if (c && s.last_checked && c.at === s.last_checked) lastChange.set(s.id, c)
+    }
+  }
 
   return (
-    <div style={{ background: C.bg, color: C.text, minHeight: '100%', padding: '24px 28px', overflowY: 'auto', flex: 1, fontSize: 13 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20, gap: 16, flexWrap: 'wrap' }}>
+    <div className="gw-root" style={{ background: C.bg, color: C.text, minHeight: '100%', padding: '26px 30px', overflowY: 'auto', flex: 1, fontSize: 13, fontFamily: BODY }}>
+      <style>{CSS}</style>
+      <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 22, gap: 16, flexWrap: 'wrap' }}>
         <div>
-          <h1 style={{ margin: 0, fontSize: 22, color: C.water, letterSpacing: 1 }}>Ghostwater Night Watch</h1>
-          <div style={{ color: C.dim, marginTop: 4 }}>The spirits keep watching. Sites with new satellite images are re-checked, then ranked by inspection priority.</div>
+          <h1 style={{ margin: 0, fontFamily: DISPLAY, fontWeight: 600, fontSize: 34, letterSpacing: 1.5, lineHeight: 1 }}>
+            GHOSTWATER <span style={{ color: C.water }}>· Night Watch</span>
+          </h1>
+          <div style={{ color: C.dim, marginTop: 8 }}>
+            Next scheduled run (weekly): <span style={{ color: C.text }}>{nextText}</span>
+          </div>
         </div>
         <button
           onClick={() => void start()}
           disabled={busy}
-          style={{ background: busy ? 'transparent' : C.water, color: busy ? C.water : C.bg, border: `1px solid ${C.water}`,
-            borderRadius: 6, padding: '9px 16px', fontWeight: 600, cursor: busy ? 'default' : 'pointer' }}
+          style={{ background: busy ? 'transparent' : C.water, color: busy ? C.water : C.bg, border: `1px solid ${C.water}`, fontFamily: BODY,
+            borderRadius: 8, padding: '10px 18px', fontWeight: 600, fontSize: 13, cursor: busy ? 'default' : 'pointer',
+            display: 'inline-flex', alignItems: 'center', gap: 8 }}
         >
+          {busy && <Spinner />}
           {busy ? 'Watching…' : 'Run night watch now'}
         </button>
-      </div>
+      </header>
 
       {error && <div style={{ ...card, borderColor: C.ghost, borderStyle: 'dashed' }}>{error}</div>}
+      {latest?.run?.error && <div style={{ ...card, borderColor: C.before }}>{latest.run.error}</div>}
 
-      {run && (
-        <div style={card}>
-          <h2 style={h2}>Current run{run.path ? ` · scene source: ${run.path}` : ''}</h2>
-          <div>
-            {run.steps.map((s) => (
-              <span key={s.name} style={{ marginRight: 16, color: s.status === 'done' ? C.alive : C.water }}>
-                {s.name}: {s.status}
-              </span>
-            ))}
-            {run.steps.length === 0 && <span style={{ color: C.dim }}>{run.status}</span>}
-          </div>
-          {run.error && <div style={{ marginTop: 8, color: C.ghost }}>{run.error}</div>}
-        </div>
-      )}
-
-      <div style={card}>
-        <h2 style={h2}>Latest digest</h2>
-        {digest ? (
-          <>
-            <div style={{ fontSize: 15, marginBottom: 8 }}>{digest.headline}</div>
-            {digest.lines.map((l, i) => <p key={i} style={{ margin: '6px 0', color: C.dim }}>{l}</p>)}
-            <div style={{ color: C.dim, marginTop: 8, fontSize: 11 }}>{digest.created_at}</div>
-          </>
-        ) : (
-          <div style={{ color: C.dim }}>No digest yet. Run the night watch to write one.</div>
-        )}
-      </div>
+      <PipelineStrip stages={stages} />
+      <NightReport digest={digest} counts={latest?.counts} runId={latest?.run?.id} />
 
       <div style={card}>
         <h2 style={h2}>Watchlist by inspection priority</h2>
         {!data ? <div style={{ color: C.dim }}>Loading…</div> : data.sites.length === 0 ? (
           <div style={{ color: C.dim }}>No Ghostwater site results found. Set GHOSTWATER_ROOT to the Ghostwater checkout.</div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-              <thead>
-                <tr>
-                  <th style={th}>#</th><th style={th}>Site</th><th style={th}>Verdict and evidence</th>
-                  <th style={th}>New scenes</th><th style={th}>Last checked</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.sites.map((s) => (
-                  <tr key={s.id}>
-                    <td style={td}>{s.priority}</td>
-                    <td style={td}><strong>{s.id}</strong><div style={{ color: C.dim }}>{s.name}{s.district ? `, ${s.district}` : ''}</div></td>
-                    <td style={td}>
-                      {s.verdict.map((v) => <Badge key={v} v={v} />)}
-                      <div>{s.wording}</div>
-                      <div style={{ color: C.dim }}>{s.evidence_line}</div>
-                      {s.new_water_nearby && (
-                        <div style={{ color: C.dim }}>
-                          Outline re-anchored to water that appeared after construction ({Math.round(s.new_water_nearby.centroid_offset_m)} m from the reported point).
-                        </div>
-                      )}
-                      {s.location_agreement && s.location_agreement.pdf_vs_portal_m !== null && (
-                        <div style={{ color: C.dim }}>Location sources differ by {Math.round(s.location_agreement.pdf_vs_portal_m)} m.</div>
-                      )}
-                      {s.footprint_source_detail && <div style={{ color: C.dim }}>Outline source: {s.footprint_source_detail}</div>}
-                      {s.inspection_conducted === 'Yes' && <div style={{ color: C.dim }}>Inspection already conducted.</div>}
-                      {s.last_error && <div style={{ color: C.ghost }}>Last re-check failed: {s.last_error}</div>}
-                    </td>
-                    <td style={td}>{s.new_scenes}</td>
-                    <td style={td}>{s.last_checked ?? 'not yet'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+            {data.sites.map((s) => <SiteRow key={s.id} s={s} change={lastChange.get(s.id)} />)}
+          </ul>
         )}
       </div>
 
@@ -221,9 +371,9 @@ export default function GhostwaterNightWatch() {
             {data.changes.map((c, i) => (
               <li key={`${c.site_id}-${c.at}-${i}`} style={{ padding: '0 0 14px 16px', position: 'relative' }}>
                 <span style={{ position: 'absolute', left: -4, top: 4, width: 7, height: 7, borderRadius: '50%', background: C.water }} />
-                <div style={{ color: C.dim, fontSize: 11 }}>{c.at}</div>
+                <div style={{ color: C.dim, fontSize: 11 }}>{fmt(c.at)}</div>
                 <div>
-                  <strong>{c.site_id}</strong> moved from {label(c.from)} to {label(c.to)} after {c.new_scenes} new clear {c.new_scenes === 1 ? 'image' : 'images'}.
+                  <strong>{c.site_id}</strong> moved from {verdictLabel(c.from)} to {verdictLabel(c.to)} after {c.new_scenes} new clear {c.new_scenes === 1 ? 'image' : 'images'}.
                 </div>
               </li>
             ))}
@@ -231,7 +381,7 @@ export default function GhostwaterNightWatch() {
         )}
       </div>
 
-      <div style={{ color: C.dim, fontSize: 11, textAlign: 'center', paddingBottom: 8 }}>{ATTRIBUTION}</div>
+      <footer style={{ color: C.dim, fontSize: 11, textAlign: 'center', padding: '6px 0 10px' }}>{ATTRIBUTION}</footer>
     </div>
   )
 }

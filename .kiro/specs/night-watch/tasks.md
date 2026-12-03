@@ -137,6 +137,21 @@ Round 1 (tasks 1–12) is complete. Round 2 (tasks 13–20) adds the MCP-based S
     - Stop both processes when done so nothing is left running on port 5288
     - _Requirements: 37, 38, 39, 40_
 
+## Round 3: UI polish
+
+- [x] 21. Backend read-only endpoints
+  - [x] 21.1 `GET .../runs/latest` returns the latest run, one status row per stage (status, items, data path, time) and counts
+  - [x] 21.2 `GET .../media/<path>` serves thumbnails from the resolved data dir (image extensions only, no path escape); sites rows carry `thumb_url`
+  - [x] 21.3 Backend tests for both endpoints' helpers (media path guard, thumb pass-through)
+- [x] 22. Showcase UI
+  - [x] 22.1 Agent pipeline strip: Scout → Analyst → Scribe with status, last run, items, data path; animated connector while running, honours prefers-reduced-motion
+  - [x] 22.2 Human verdict labels (Water confirmed, No water seen, Water before 2022, Can't tell); exact sentences kept in the summary line
+  - [x] 22.3 Watchlist rows: 48px thumbnail, neutral chips, verdict-change arrow
+  - [x] 22.4 Night report digest card with timestamp, counts, change lines, empty state
+  - [x] 22.5 Header wordmark, next weekly run, run button with spinner; footer attribution
+  - [x] 22.6 Ghostwater look: #07090D, Cormorant Garamond (served by the preview from the Ghostwater fonts dir, serif fallback), Inter body
+- [x] 23. Build, run backend tests, screenshot the standalone preview to `ui/preview/screenshot.png` (gitignored), stop it
+
 ## Notes
 
 - Tasks marked with `*` are optional and can be skipped for faster MVP

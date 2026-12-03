@@ -8,3 +8,4 @@ __pycache__/
 .cache/
 agents/.local/
 .hypothesis/
+ui/preview/screenshot.png

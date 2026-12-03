@@ -90,3 +90,17 @@ def test_mcp_payload_parsing():
     assert stac.count_from_mcp(None, since) is None
     assert stac.verdicts_from_mcp({"data": {"verdicts": ["GHOST"]}}) == ["GHOST"]
     assert stac.verdicts_from_mcp({"error": "x"}) is None
+
+
+def test_resolve_media_stays_inside_data_dir(tmp_path):
+    import nightwatch.engine as eng
+    data = tmp_path / "data"
+    (data / "thumbs").mkdir(parents=True)
+    (data / "thumbs" / "a.png").write_bytes(b"x")
+    (tmp_path / "secret.png").write_bytes(b"x")
+    cfg = eng.Config(root=tmp_path, claims=tmp_path / "c.json", data=data)
+    assert eng.resolve_media(cfg, "thumbs/a.png") == (data / "thumbs" / "a.png").resolve()
+    assert eng.resolve_media(cfg, "data/thumbs/a.png") is not None
+    assert eng.resolve_media(cfg, "../secret.png") is None
+    assert eng.resolve_media(cfg, "thumbs/missing.png") is None
+    assert eng.resolve_media(cfg, "") is None

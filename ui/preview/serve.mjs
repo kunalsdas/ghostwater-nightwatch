@@ -13,7 +13,8 @@ const BACKEND_PORT = 5289
 const here = fileURLToPath(new URL('.', import.meta.url))
 const dist = resolve(here, '..', 'dist-preview')
 const server = resolve(here, '..', '..', 'backend', 'server.py')
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' }
+const fonts = resolve(here, '..', '..', '..', 'ghostwater', 'web', 'public', 'fonts')
+const TYPES = { '.woff2': 'font/woff2', '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml' }
 
 const free = (port) => new Promise((ok) => {
   const probe = createProbe()
@@ -49,6 +50,14 @@ createServer(async (req, res) => {
       (r) => { res.writeHead(r.statusCode ?? 502, r.headers); r.pipe(res) })
     up.on('error', () => { res.writeHead(502); res.end('backend not ready') })
     req.pipe(up)
+    return
+  }
+  if (url.startsWith('/fonts/') && url.endsWith('.woff2')) {
+    try {
+      const f = join(fonts, normalize(url.slice(7)).replace(/^(\.\.[/\\])+/, ''))
+      if (!f.startsWith(fonts)) throw new Error('outside')
+      res.writeHead(200, { 'Content-Type': 'font/woff2' }); res.end(await readFile(f))
+    } catch { res.writeHead(404); res.end('not found') }
     return
   }
   const rel = normalize(url === '/' ? '/index.html' : url).replace(/^(\.\.[/\\])+/, '')
