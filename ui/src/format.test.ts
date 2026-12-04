@@ -1,7 +1,7 @@
 // Run with: npm test  (Node's built-in runner; TZ is fixed by the script)
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { dayWord, formatAgo, formatDuration, formatLastWatch, formatNextWatch } from './format.ts'
+import { dayWord, formatAgo, formatDuration, formatLastWatch, formatNextWatch, nextWeeklyRun } from './format.ts'
 
 const at = (s: string): Date => new Date(s) // local time, e.g. '2025-06-02T02:00:00'
 
@@ -46,4 +46,19 @@ test('last watch', () => {
   assert.equal(formatLastWatch(at('2025-05-30T09:00:00'), now, 0, 0), 'Last watch: 2 d 3 h ago · 0 sites · 0 changed')
   assert.equal(formatLastWatch(null, now, 3, 1), 'Last watch: none yet')
   assert.equal(formatAgo(at('2025-06-01T13:00:00'), now), 'just now')
+})
+
+test('weekly schedule: next Sunday 02:00 and its header text', () => {
+  const now = at('2025-06-04T11:30:00') // Wednesday
+  const next = nextWeeklyRun(now)
+  assert.equal(next.getTime(), at('2025-06-08T02:00:00').getTime())
+  assert.equal(formatNextWatch(next, now), 'Next watch: Sunday 02:00 (in 3 d 14 h)')
+  assert.equal(formatNextWatch(nextWeeklyRun(at('2025-06-05T11:30:00')), at('2025-06-05T11:30:00')), 'Next watch: Sunday 02:00 (in 2 d 14 h)')
+})
+
+test('weekly schedule: Sunday boundaries', () => {
+  assert.equal(nextWeeklyRun(at('2025-06-08T01:59:00')).getTime(), at('2025-06-08T02:00:00').getTime())
+  assert.equal(nextWeeklyRun(at('2025-06-08T02:00:00')).getTime(), at('2025-06-15T02:00:00').getTime())
+  assert.equal(formatNextWatch(nextWeeklyRun(at('2025-06-08T03:00:00')), at('2025-06-08T03:00:00')), 'Next watch: Sun 15 Jun 02:00 (in 6 d 23 h)')
+  assert.equal(formatNextWatch(nextWeeklyRun(at('2025-06-07T22:00:00')), at('2025-06-07T22:00:00')), 'Next watch: tonight 02:00 (in 4 h)')
 })

@@ -1,7 +1,10 @@
 import { useAppApi } from '@kirocrew/app-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { formatLastWatch, formatNextWatch } from './format'
+import { formatLastWatch, formatNextWatch, nextWeeklyRun } from './format'
+import { retryWithBackoff } from './retry'
+import { ALL_STATES, CATEGORY_LABEL, filterSites, formatSummary, groupSites, GROUP_PREVIEW, statesOf, summarise } from './watchlist'
+import type { Category } from './watchlist'
 
 const BASE = '/api/apps/ghostwater-nightwatch'
 const ATTRIBUTION = 'Contains modified Copernicus Sentinel data 2017–2026'
@@ -36,6 +39,7 @@ interface Site {
   new_scenes: number
   last_error: string | null
   priority: number
+  category: Category
   thumb_url?: string | null
   kind?: 'claim' | 'lost_water' | 'control' | null
   state?: string | null
@@ -62,7 +66,11 @@ interface Latest {
   counts?: Counts
   schedule_seconds: number
 }
-interface SitesResponse { sites: Site[]; changes: Change[] }
+interface WorldWatchRow {
+  id: string; name: string; country: string | null; verdict_label: string | null
+  first_year: number | null; last_year: number | null; first_km2: number | null; last_km2: number | null
+}
+interface SitesResponse { sites: Site[]; changes: Change[]; world_watch?: WorldWatchRow[] }
 
 const VERDICT_LABEL: Record<string, string> = {
   ALIVE: 'Water confirmed',
@@ -73,6 +81,7 @@ const VERDICT_LABEL: Record<string, string> = {
 const verdictLabel = (v: string[]): string => (v.length ? v.map((x) => VERDICT_LABEL[x] ?? x).join(' + ') : 'No verdict')
 const verdictColor = (v: string): string =>
   v === 'ALIVE' ? C.alive : v === 'PRE_EXISTING' ? C.before : v === 'GHOST' ? C.ghost : C.dim
+const COORDS_COLOR = '#9FB0C8'
 
 const STAGES: { name: StageName; title: string; role: string }[] = [
   { name: 'scout', title: 'Scout', role: 'Finds new scenes' },
@@ -169,7 +178,15 @@ function Chip({ children }: { children: ReactNode }) {
   )
 }
 
-function VerdictTag({ v }: { v: string }) {
+function VerdictTag({ v, coords }: { v: string; coords?: boolean }) {
+  if (coords && v === 'GHOST') {
+    return (
+      <span style={{ color: COORDS_COLOR, border: `1px solid ${COORDS_COLOR}`, borderRadius: 4, padding: '1px 8px',
+        fontFamily: DISPLAY, fontSize: 17, fontWeight: 600, whiteSpace: 'nowrap' }}>
+        {CATEGORY_LABEL.check_coordinates}
+      </span>
+    )
+  }
   const col = verdictColor(v)
   return (
     <span style={{ color: col, border: `1px ${v === 'GHOST' ? 'dashed' : 'solid'} ${col}`, borderRadius: 4, padding: '1px 8px',
@@ -217,7 +234,7 @@ function Thumb({ s }: { s: Site }) {
       </div>
     )
   }
-  return <img src={s.thumb_url} alt={`Satellite thumbnail of ${s.name || s.id}`} width={48} height={48} style={{ ...box, objectFit: 'cover' }} onError={() => setFailed(true)} />
+  return <img src={s.thumb_url} loading="lazy" decoding="async" alt={`Satellite thumbnail of ${s.name || s.id}`} width={48} height={48} style={{ ...box, objectFit: 'cover' }} onError={() => setFailed(true)} />
 }
 
 function SiteRow({ s, change }: { s: Site; change: Change | undefined }) {
@@ -232,7 +249,7 @@ function SiteRow({ s, change }: { s: Site; change: Change | undefined }) {
           <span style={{ color: C.dim }}>{s.name}{s.district ? `, ${s.district}` : ''}</span>
         </div>
         <div style={{ margin: '6px 0', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          {s.verdict.map((v) => <VerdictTag key={v} v={v} />)}
+          {s.verdict.map((v) => <VerdictTag key={v} v={v} coords={s.category === 'check_coordinates'} />)}
           {change && (
             <span style={{ color: C.water, fontSize: 12 }} title={`Changed ${fmt(change.at)}`}>
               {verdictLabel(change.from)} → {verdictLabel(change.to)}
@@ -259,6 +276,91 @@ function SiteRow({ s, change }: { s: Site; change: Change | undefined }) {
         )}
       </div>
     </li>
+  )
+}
+
+const input: CSSProperties = { background: 'transparent', color: C.text, border: `1px solid ${C.line}`, borderRadius: 6, padding: '6px 10px', fontSize: 13, fontFamily: BODY }
+const linkButton: CSSProperties = { background: 'transparent', color: C.water, border: 'none', cursor: 'pointer', fontFamily: BODY, fontSize: 12, padding: '4px 8px' }
+
+function SummaryStrip({ sites }: { sites: Site[] }) {
+  return <div role="status" aria-label="Watchlist summary" style={{ marginBottom: 14, color: C.text, lineHeight: 1.6 }}>{formatSummary(summarise(sites))}</div>
+}
+
+function Watchlist({ sites, lastChange }: { sites: Site[]; lastChange: Map<string, Change> }) {
+  const [state, setState] = useState(ALL_STATES)
+  const [query, setQuery] = useState('')
+  const [expanded, setExpanded] = useState<ReadonlySet<Category>>(new Set())
+  const [collapsed, setCollapsed] = useState<ReadonlySet<Category>>(new Set())
+  const toggle = (set: ReadonlySet<Category>, c: Category): Set<Category> => {
+    const next = new Set(set)
+    if (!next.delete(c)) next.add(c)
+    return next
+  }
+  const shown = filterSites(sites, { state, query })
+  const groups = groupSites(shown, expanded)
+  const states = statesOf(sites)
+  return (
+    <>
+      <SummaryStrip sites={sites} />
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name, id or district"
+          aria-label="Search the watchlist" style={{ ...input, flex: '1 1 220px' }} />
+        {states.length > 1 && (
+          <select value={state} onChange={(e) => setState(e.target.value)} aria-label="Filter by state" style={input}>
+            <option value={ALL_STATES}>All states</option>
+            {states.map((st) => <option key={st} value={st}>{st}</option>)}
+          </select>
+        )}
+      </div>
+      {groups.length === 0 && <div style={{ color: C.dim }}>No sites match this search.</div>}
+      {groups.map((g) => {
+        const open = !collapsed.has(g.category)
+        const all = expanded.has(g.category)
+        return (
+          <section key={g.category} aria-label={g.label} style={{ marginBottom: 12 }}>
+            <button onClick={() => setCollapsed(toggle(collapsed, g.category))} aria-expanded={open}
+              style={{ ...linkButton, color: C.text, fontSize: 13, letterSpacing: 1.2, textTransform: 'uppercase', width: '100%', textAlign: 'left',
+                borderBottom: `1px solid ${C.line}`, padding: '8px 4px' }}>
+              {open ? '▾' : '▸'} {g.label} <span style={{ color: C.dim }}>· {g.total}</span>
+            </button>
+            {open && (
+              <>
+                <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+                  {g.shown.map((s) => <SiteRow key={s.id} s={s} change={lastChange.get(s.id)} />)}
+                </ul>
+                {g.total > GROUP_PREVIEW && (
+                  <button onClick={() => setExpanded(toggle(expanded, g.category))} style={linkButton}>
+                    {all ? `Show first ${GROUP_PREVIEW}` : `Show all ${g.total}`}
+                  </button>
+                )}
+              </>
+            )}
+          </section>
+        )
+      })}
+    </>
+  )
+}
+
+const km2 = (n: number | null): string => (n === null ? '–' : `${n} km²`)
+
+function WorldWatch({ rows }: { rows: WorldWatchRow[] }) {
+  return (
+    <div style={card}>
+      <h2 style={h2}>World Watch</h2>
+      <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+        {rows.map((r) => (
+          <li key={r.id} className="gw-row" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', padding: '8px', borderBottom: `1px solid ${C.line}`, alignItems: 'baseline' }}>
+            <strong style={{ flex: '1 1 180px' }}>{r.name}</strong>
+            <span style={{ color: C.dim, flex: '0 1 140px' }}>{r.country ?? ''}</span>
+            <span style={{ color: C.water, flex: '0 1 150px' }}>{r.verdict_label ?? 'No verdict'}</span>
+            <span style={{ color: C.dim, flex: '0 1 200px' }} title="Open-water area, first to last observed year">
+              {km2(r.first_km2)} → {km2(r.last_km2)}{r.first_year !== null && r.last_year !== null ? ` (${r.first_year}–${r.last_year})` : ''}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }
 
@@ -325,36 +427,50 @@ export default function GhostwaterNightWatch() {
     return () => window.clearInterval(t)
   }, [])
 
+  const fetchAll = useCallback(async (): Promise<Latest> => {
+    const [s, d, l] = await Promise.all([
+      api.get<SitesResponse>(`${BASE}/sites`),
+      api.get<{ digests: Digest[] }>(`${BASE}/digests`),
+      api.get<Latest>(`${BASE}/runs/latest`),
+    ])
+    setData(s)
+    setDigest(d.digests[0] ?? null)
+    setLatest(l)
+    setError(null) // a later success dismisses an earlier error
+    return l
+  }, [api])
+
   const load = useCallback(async (): Promise<Latest | null> => {
     try {
-      const [s, d, l] = await Promise.all([
-        api.get<SitesResponse>(`${BASE}/sites`),
-        api.get<{ digests: Digest[] }>(`${BASE}/digests`),
-        api.get<Latest>(`${BASE}/runs/latest`),
-      ])
-      setData(s)
-      setDigest(d.digests[0] ?? null)
-      setLatest(l)
-      setError(null)
-      return l
+      return await fetchAll()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load the watchlist.')
       return null
     }
-  }, [api])
+  }, [fetchAll])
 
   const poll = useCallback(() => {
     if (timer.current) window.clearTimeout(timer.current)
     timer.current = window.setTimeout(async () => {
       const l = await load()
-      if (l?.run && (l.run.status === 'queued' || l.run.status === 'running')) poll()
+      // Keep polling while a run is active, and after a failed request until one succeeds.
+      if (l === null || (l.run && (l.run.status === 'queued' || l.run.status === 'running'))) poll()
     }, 1500)
   }, [load])
 
   useEffect(() => {
-    void load().then((l) => { if (l?.run && (l.run.status === 'queued' || l.run.status === 'running')) poll() })
-    return () => { if (timer.current) window.clearTimeout(timer.current) }
-  }, [load, poll])
+    let gone = false
+    // The backend may still be starting: retry for 10 s before showing an error.
+    retryWithBackoff(fetchAll, undefined, undefined, () => gone).then(
+      (l) => { if (!gone && l.run && (l.run.status === 'queued' || l.run.status === 'running')) poll() },
+      (e: unknown) => {
+        if (gone) return
+        setError(e instanceof Error ? e.message : 'Could not load the watchlist.')
+        poll()
+      },
+    )
+    return () => { gone = true; if (timer.current) window.clearTimeout(timer.current) }
+  }, [fetchAll, poll])
 
   const start = async () => {
     setError(null)
@@ -373,7 +489,7 @@ export default function GhostwaterNightWatch() {
   const busy = starting || latest?.run?.status === 'queued' || latest?.run?.status === 'running'
   const stages: Stage[] = latest?.stages ?? []
   const lastStart = latest?.run?.started_at
-  const next = lastStart ? new Date(new Date(lastStart).getTime() + (latest?.schedule_seconds ?? 604800) * 1000) : null
+  const next = latest ? nextWeeklyRun(now) : null
   const lastAt = latest?.run?.finished_at ?? lastStart
   const nextText = formatNextWatch(next, now)
   const lastText = formatLastWatch(lastAt ? new Date(lastAt) : null, now, latest?.counts?.rechecked ?? 0, latest?.counts?.changed ?? latest?.counts?.moved ?? 0)
@@ -421,11 +537,11 @@ export default function GhostwaterNightWatch() {
         {!data ? <div style={{ color: C.dim }}>Loading…</div> : data.sites.length === 0 ? (
           <div style={{ color: C.dim }}>No Ghostwater site results found. Set GHOSTWATER_ROOT to the Ghostwater checkout.</div>
         ) : (
-          <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-            {data.sites.map((s) => <SiteRow key={s.id} s={s} change={lastChange.get(s.id)} />)}
-          </ul>
+          <Watchlist sites={data.sites} lastChange={lastChange} />
         )}
       </div>
+
+      {data && data.world_watch && data.world_watch.length > 0 && <WorldWatch rows={data.world_watch} />}
 
       <div style={card}>
         <h2 style={h2}>Verdict-change timeline</h2>

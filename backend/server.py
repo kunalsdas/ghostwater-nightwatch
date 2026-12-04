@@ -17,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from nightwatch import engine as eng  # noqa: E402
 from nightwatch import checkrequests  # noqa: E402
 from nightwatch import pipeline  # noqa: E402
+from nightwatch.category import category_label, display_category  # noqa: E402
+from nightwatch.worldwatch import read_world_watch  # noqa: E402
 from nightwatch.siteview import clean_extras  # noqa: E402
 from nightwatch.store import Store, data_dir  # noqa: E402
 from nightwatch.verdicts import (ATTRIBUTION, evidence_line, normalize, priority_key,  # noqa: E402
@@ -42,11 +44,13 @@ def watchlist():
     rows = []
     for sid, s in CTX.sites().items():
         st = state.get(sid, {})
+        cat = display_category(s["verdict"], s.get("location_note"))
         rows.append({
+            "category": cat, "category_label": category_label(cat),
             "id": sid, "name": scrub(str(s["name"] or "")), "district": scrub(str(s["district"] or "")),
             "verdict": list(normalize(s["verdict"])),
             "confidence": s["confidence"],
-            "wording": verdict_sentence(s["verdict"], s["evidence"]),
+            "wording": verdict_sentence(s["verdict"], s["evidence"], s.get("location_note")),
             "evidence_line": evidence_line(s["evidence"], s["confidence"]),
             "thumb_url": (f"{BASE}/media/{s['thumb'].lstrip('/')}"
                           if s.get("thumb") and eng.resolve_media(CFG, s["thumb"]) else None),
@@ -57,7 +61,7 @@ def watchlist():
             **clean_extras(s),
             "request_url": checkrequests.issue_url(REPO, {**s, **clean_extras(s)}),
         })
-    rows.sort(key=lambda r: priority_key({"id": r["id"], "verdict": r["verdict"], "new_scenes": r["new_scenes"]}))
+    rows.sort(key=lambda r: priority_key({"id": r["id"], "verdict": r["verdict"], "location_note": r["location_note"], "new_scenes": r["new_scenes"]}))
     for i, r in enumerate(rows, 1):
         r["priority"] = i
     return rows
@@ -143,6 +147,7 @@ class Handler(BaseHTTPRequestHandler):
             st = STORE.load()
             return self._json(200, {"sites": watchlist(), "attribution": ATTRIBUTION,
                                     "changes": list(reversed(st["changes"]))[:100],
+                                    "world_watch": read_world_watch(CFG.data),
                                     "data_dir": str(CFG.sites_dir)})
         if p == f"{BASE}/digests":
             return self._json(200, {"digests": list(reversed(STORE.load()["digests"])),

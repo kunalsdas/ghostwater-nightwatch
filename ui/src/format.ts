@@ -4,6 +4,7 @@ const MIN = 60_000
 const HOUR = 60 * MIN
 const DAY = 24 * HOUR
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const FULL_WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 const pad = (n: number): string => String(n).padStart(2, '0')
@@ -25,13 +26,26 @@ export function formatDuration(ms: number): string {
   return h === 0 ? `${d} d` : `${d} d ${h} h`
 }
 
-/** "tonight", "today", "tomorrow" or "Mon 3 Jun", by local calendar day. */
+/** "tonight", "today", "tomorrow", a weekday ("Sunday") within the week, or "Mon 3 Jun", by local calendar day. */
 export function dayWord(target: Date, now: Date): string {
   const diff = Math.round((startOfDay(target) - startOfDay(now)) / DAY)
   const h = target.getHours()
   if (diff === 0) return h >= 18 ? 'tonight' : 'today'
   if (diff === 1) return h < 5 && now.getHours() >= 18 ? 'tonight' : 'tomorrow'
+  if (diff >= 2 && diff <= 6) return FULL_WEEKDAYS[target.getDay()]
   return `${WEEKDAYS[target.getDay()]} ${target.getDate()} ${MONTHS[target.getMonth()]}`
+}
+
+/** The weekly cron (`every: 604800` in app.json) is shown as Sunday 02:00 local time. */
+export const WATCH_WEEKDAY = 0
+export const WATCH_HOUR = 2
+
+/** The next weekly watch time strictly after `now`. */
+export function nextWeeklyRun(now: Date): Date {
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), WATCH_HOUR, 0, 0, 0)
+  d.setDate(d.getDate() + ((WATCH_WEEKDAY - d.getDay() + 7) % 7))
+  if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 7)
+  return d
 }
 
 /** "Next watch: tonight 02:00 (in 4 h 12 min)". */

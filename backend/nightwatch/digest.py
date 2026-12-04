@@ -39,7 +39,7 @@ def _change_line(r: Mapping[str, Any]) -> str:
     text = (
         f"{r['id']} moved from {label(r['from'])} to {label(r['to'])} "
         f"after {plural(n, 'new clear image')}. "
-        f"{verdict_sentence(r['to'], r.get('evidence'))} "
+        f"{verdict_sentence(r['to'], r.get('evidence'), r.get('location_note'))} "
         f"{evidence_line(r.get('evidence'), r.get('confidence'))}"
     )
     return scrub(text)

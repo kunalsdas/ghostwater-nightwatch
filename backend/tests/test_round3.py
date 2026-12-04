@@ -129,7 +129,8 @@ def test_groups_membership_and_order():
         res("B", inspection_conducted="No"),
         res("C", inspection_conducted="Yes"),
         res("D", inspection_conducted="No", conf="medium"),
-        res("E", to=("CANT_TELL",), frm=("CANT_TELL",), conf="low", location_note="Point may be off by 2 km"),
+        res("E", to=("GHOST",), frm=("GHOST",), conf="low", location_note="Point may be off by 2 km"),
+        res("H", to=("CANT_TELL",), frm=("CANT_TELL",), conf="low", location_note="Point may be off by 2 km"),
         res("F", conf="high", from_confidence="medium"),
         res("G", inspection_conducted="No", kind="control"),
     ]
@@ -137,7 +138,7 @@ def test_groups_membership_and_order():
     assert g["changed"] == ["F", "A"]  # GHOST before ALIVE
     assert g["inspect_first"] == ["B"]
     assert g["coordinates"] == ["E"]
-    assert g["could_not_judge"] == ["E"]
+    assert g["could_not_judge"] == ["H"]
     assert build_groups([], lambda r: "", lambda r: []) == []
 
 
@@ -155,7 +156,7 @@ def test_digest_confidence_change_counts_as_changed_and_text_is_neutral():
     d = build_digest([r], "r", "t")
     assert d["groups"][0]["key"] == "changed" and "confidence moved from low to high" in d["groups"][0]["items"][0]["text"]
     assert not contains_banned(json.dumps(d))
-    assert "Not yet inspected on the Mission register." in d["text"]
+    assert "Coordinates need checking (1 site):" in d["text"] and "Inspect first (" not in d["text"]
     assert "Unchanged after new images" not in d["text"]
 
 

@@ -69,10 +69,21 @@ def priority_rank(verdict: Optional[Iterable[str]]) -> int:
     return min(PRIORITY_RANK.get(x, NO_VERDICT_RANK) for x in v)
 
 
+def _display_category(verdict: Any, note: Any) -> str:
+    from .category import display_category  # local import: category imports this module
+    return display_category(verdict, note)
+
+
 def priority_key(site: Mapping[str, Any]) -> tuple[int, int, str]:
-    """Sort key: inspection priority, then more new scenes first, then id."""
+    """Sort key: inspection priority, then more new scenes first, then id.
+
+    Sites whose coordinates need checking sort after true no-water sites and before can't-tell.
+    """
+    rank = priority_rank(site.get("verdict")) * 2
+    if rank == 0 and _display_category(site.get("verdict"), site.get("location_note")) == "check_coordinates":
+        rank = 1
     return (
-        priority_rank(site.get("verdict")),
+        rank,
         -int(site.get("new_scenes") or 0),
         str(site.get("id", "")),
     )
@@ -85,9 +96,17 @@ def _count(evidence: Mapping[str, Any], key: str) -> int:
         return 0
 
 
-def verdict_sentence(verdict: Optional[Iterable[str]], evidence: Optional[Mapping[str, Any]]) -> str:
-    """Exact verdict wording from voice-and-ethics.md; only the numbers are filled in."""
+def verdict_sentence(
+    verdict: Optional[Iterable[str]], evidence: Optional[Mapping[str, Any]], location_note: Any = None
+) -> str:
+    """Exact verdict wording from voice-and-ethics.md; only the numbers are filled in.
+
+    A no-water site with a location note reads as "coordinates need checking" instead.
+    """
     ev = evidence or {}
+    from .category import CHECK_COORDINATES, CHECK_COORDINATES_SENTENCE, display_category
+    if display_category(verdict, location_note) == CHECK_COORDINATES:
+        return CHECK_COORDINATES_SENTENCE
     parts = []
     for v in normalize(verdict):
         if v == "GHOST":

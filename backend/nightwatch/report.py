@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
+from .category import CHECK_COORDINATES, CHECK_COORDINATES_SENTENCE, NO_WATER, display_category
 from .verdicts import evidence_line, normalize, plural, priority_key, scrub, verdict_sentence
 
 CAP = 5  # items shown per group; the rest become a "+N more" line
@@ -26,13 +27,12 @@ def is_changed(r: Mapping[str, Any]) -> bool:
     return normalize(r.get("from")) != normalize(r.get("to")) or confidence_changed(r)
 
 
-def _note(r: Mapping[str, Any]) -> str:
-    n = r.get("location_note")
-    return scrub(n.strip()) if isinstance(n, str) else ""
+def _cat(r: Mapping[str, Any]) -> str:
+    return display_category(r.get("to"), r.get("location_note"))
 
 
 def _order(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    return sorted(rows, key=lambda r: priority_key({"id": r.get("id", ""), "verdict": r.get("to"),
+    return sorted(rows, key=lambda r: priority_key({"id": r.get("id", ""), "verdict": r.get("to"), "location_note": r.get("location_note"),
                                                     "new_scenes": r.get("new_scenes")}))
 
 
@@ -56,24 +56,25 @@ def build_groups(
             base = change_line(r)
         else:
             base = (f"{r['id']} confidence moved from {r.get('from_confidence')} to "
-                    f"{r.get('confidence')}. {verdict_sentence(r.get('to'), r.get('evidence'))} {ev(r)}")
+                    f"{r.get('confidence')}. {verdict_sentence(r.get('to'), r.get('evidence'), r.get('location_note'))} {ev(r)}")
         return " ".join([base, *extras(r)])
 
     def inspect_line(r: Mapping[str, Any]) -> str:
-        return f"{r['id']}: {verdict_sentence(r.get('to'), r.get('evidence'))} {ev(r)} {NOT_INSPECTED}"
+        return f"{r['id']}: {verdict_sentence(r.get('to'), r.get('evidence'), r.get('location_note'))} {ev(r)} {NOT_INSPECTED}"
 
     def coords_line(r: Mapping[str, Any]) -> str:
-        return f"{r['id']}: {_note(r)}"
+        return f"{r['id']}: {CHECK_COORDINATES_SENTENCE} {ev(r)}"
 
     def judge_line(r: Mapping[str, Any]) -> str:
-        return f"{r['id']}: {verdict_sentence(r.get('to'), r.get('evidence'))} {ev(r)}"
+        return f"{r['id']}: {verdict_sentence(r.get('to'), r.get('evidence'), r.get('location_note'))} {ev(r)}"
 
     specs = [
         (CHANGED, "changed", [r for r in rows if is_changed(r)], changed_line),
         (INSPECT, "inspect_first",
          [r for r in rows if "GHOST" in normalize(r.get("to")) and str(r.get("confidence")).lower() == "high"
+          and _cat(r) == NO_WATER
           and r.get("inspection_conducted") == "No" and r.get("kind") != "control"], inspect_line),
-        (COORDS, "coordinates", [r for r in rows if _note(r)], coords_line),
+        (COORDS, "coordinates", [r for r in rows if _cat(r) == CHECK_COORDINATES], coords_line),
         (COULD_NOT, "could_not_judge", [r for r in rows if "CANT_TELL" in normalize(r.get("to"))], judge_line),
     ]
     return [_cap(t, k, rs, fn, cap) for t, k, rs, fn in specs if rs]
