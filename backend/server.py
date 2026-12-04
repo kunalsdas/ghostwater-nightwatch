@@ -31,7 +31,7 @@ MAX_SITES_LIMIT = 50
 DEFAULT_MAX_SITES = 5
 RUN_ID = re.compile(r"^[a-f0-9]{1,32}$")
 
-REPO = os.environ.get("GHOSTWATER_REPO") or None  # owner/name; enables "request a check" links
+REPO = os.environ.get("GHOSTWATER_REPO") or checkrequests.DEFAULT_REPO  # owner/name; enables "request a check" links
 CFG = eng.load_config()
 STORE = Store(data_dir() / "state.json")
 CTX = pipeline.make_ctx(CFG, STORE)

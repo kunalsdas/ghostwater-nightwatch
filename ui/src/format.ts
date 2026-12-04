@@ -7,8 +7,6 @@ const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const FULL_WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
-const pad = (n: number): string => String(n).padStart(2, '0')
-const clock = (d: Date): string => `${pad(d.getHours())}:${pad(d.getMinutes())}`
 const startOfDay = (d: Date): number => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 
 /** "12 min", "4 h 12 min", "3 h", "2 d 3 h". Rounds down to whole minutes; under a minute reads "under 1 min". */
@@ -36,24 +34,15 @@ export function dayWord(target: Date, now: Date): string {
   return `${WEEKDAYS[target.getDay()]} ${target.getDate()} ${MONTHS[target.getMonth()]}`
 }
 
-/** The weekly cron (`every: 604800` in app.json) is shown as Sunday 02:00 local time. */
-export const WATCH_WEEKDAY = 0
-export const WATCH_HOUR = 2
+/** The weekly cron is `every: 604800` seconds in app.json. It sets an interval, not a time of day. */
+export const WATCH_INTERVAL_MS = 7 * DAY
 
-/** The next weekly watch time strictly after `now`. */
-export function nextWeeklyRun(now: Date): Date {
-  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), WATCH_HOUR, 0, 0, 0)
-  d.setDate(d.getDate() + ((WATCH_WEEKDAY - d.getDay() + 7) % 7))
-  if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 7)
-  return d
-}
-
-/** "Next watch: tonight 02:00 (in 4 h 12 min)". */
-export function formatNextWatch(next: Date | null, now: Date): string {
-  if (!next || Number.isNaN(next.getTime())) return 'Next watch: with the next weekly run'
-  const ms = next.getTime() - now.getTime()
+/** "Next watch: in about 6 d 4 h" from the last run plus the interval. */
+export function formatNextWatch(lastRun: Date | null, now: Date, intervalMs: number = WATCH_INTERVAL_MS): string {
+  if (!lastRun || Number.isNaN(lastRun.getTime())) return 'Next watch: on the first weekly run'
+  const ms = lastRun.getTime() + intervalMs - now.getTime()
   if (ms <= 0) return 'Next watch: due now'
-  return `Next watch: ${dayWord(next, now)} ${clock(next)} (in ${formatDuration(ms)})`
+  return ms < MIN ? 'Next watch: in under 1 min' : `Next watch: in about ${formatDuration(ms)}`
 }
 
 /** "3 h ago", "just now". Future times read "just now". */

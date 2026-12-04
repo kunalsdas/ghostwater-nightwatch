@@ -3,7 +3,7 @@
   python backend/cli.py plan    --max-sites 5 --out sites.json   (sites for search_scenes)
   python backend/cli.py requests [--refresh]                        (read requests/queue.json; --refresh
                                                                       first updates it from open GitHub issues
-                                                                      via `gh`, read-only, needs GHOSTWATER_REPO)
+                                                                      via `gh`, read-only, GHOSTWATER_REPO, default kunalsdas/ghostwater)
   python backend/cli.py scout   --max-sites 5 --out queue.json [--mcp-scenes scenes.json] [--refresh-requests]
   python backend/cli.py analyst --queue queue.json --out results.json [--mcp-verdicts before.json]
   python backend/cli.py scribe  --results results.json --out digest.json
@@ -53,7 +53,7 @@ def main(argv=None) -> int:
     if args.cmd == "requests" or (args.cmd == "scout" and args.refresh_requests):
         info = {}
         if getattr(args, "refresh", False) or getattr(args, "refresh_requests", False):
-            info = checkrequests.refresh_from_github(os.environ.get("GHOSTWATER_REPO"), eng.requests_path())
+            info = checkrequests.refresh_from_github(os.environ.get("GHOSTWATER_REPO") or checkrequests.DEFAULT_REPO, eng.requests_path())
             print(f"refresh {info['status']}" + (f": {info['reason']}" if info["reason"] else ""))
         if args.cmd == "requests":
             queue = checkrequests.load_queue(eng.requests_path())

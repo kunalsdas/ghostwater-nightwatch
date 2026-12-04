@@ -1,7 +1,7 @@
 import { useAppApi } from '@kirocrew/app-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { formatLastWatch, formatNextWatch, nextWeeklyRun } from './format'
+import { formatLastWatch, formatNextWatch } from './format'
 import { retryWithBackoff } from './retry'
 import { ALL_STATES, CATEGORY_LABEL, filterSites, formatSummary, groupSites, GROUP_PREVIEW, statesOf, summarise } from './watchlist'
 import type { Category } from './watchlist'
@@ -489,9 +489,8 @@ export default function GhostwaterNightWatch() {
   const busy = starting || latest?.run?.status === 'queued' || latest?.run?.status === 'running'
   const stages: Stage[] = latest?.stages ?? []
   const lastStart = latest?.run?.started_at
-  const next = latest ? nextWeeklyRun(now) : null
   const lastAt = latest?.run?.finished_at ?? lastStart
-  const nextText = formatNextWatch(next, now)
+  const nextText = formatNextWatch(lastStart ? new Date(lastStart) : null, now)
   const lastText = formatLastWatch(lastAt ? new Date(lastAt) : null, now, latest?.counts?.rechecked ?? 0, latest?.counts?.changed ?? latest?.counts?.moved ?? 0)
   const lastChange = new Map<string, Change>()
   if (data) {

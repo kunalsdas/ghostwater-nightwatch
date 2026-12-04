@@ -4,9 +4,11 @@ Night Watch is a [Kiro Crew](https://kiro.dev) app that keeps watching every pon
 
 ## Connection to Ghostwater
 
-Ghostwater ([main repository](https://github.com/OWNER/ghostwater)) compares government-reported Amrit Sarovar ponds with Sentinel-2 imagery and writes one result file per site. Night Watch reads those files (`<data>/sites/<id>.json`), calls the Ghostwater engine for re-checks, and uses the `stac-mcp` server from that repository. Verdict wording is the same as in Ghostwater.
+Ghostwater ([main repository](https://github.com/kunalsdas/ghostwater)) compares government-reported Amrit Sarovar ponds with Sentinel-2 imagery and writes one result file per site. Night Watch reads those files (`<data>/sites/<id>.json`), calls the Ghostwater engine for re-checks, and uses the `stac-mcp` server from that repository. Verdict wording is the same as in Ghostwater.
 
-> Placeholder link: replace `https://github.com/OWNER/ghostwater` with the real Ghostwater repository URL.
+Live viewer: https://kunalsdas.github.io/ghostwater/
+
+This repository: https://github.com/kunalsdas/ghostwater-nightwatch
 
 ## The three agents
 
@@ -67,10 +69,10 @@ The agents run the same stages from the command line: `python3 backend/cli.py re
 | `GHOSTWATER_ROOT` | `../ghostwater` next to this repo |
 | `GHOSTWATER_CLAIMS` | `$GHOSTWATER_ROOT/data/claims/assam_all.json` |
 | `GHOSTWATER_DATA` | `$GHOSTWATER_ROOT/data` if it has `sites/`, else `$GHOSTWATER_ROOT/web/public/data` |
-| `GHOSTWATER_REPO` | unset. `owner/name` of the repository that receives check requests |
+| `GHOSTWATER_REPO` | `kunalsdas/ghostwater`. `owner/name` of the repository that receives check requests |
 | `NIGHTWATCH_REQUESTS` | `requests/queue.json` in this app |
 
-Site results are read from `<data>/sites/<id>.json`, so the order is `GHOSTWATER_DATA/sites`, then `../ghostwater/data/sites`, then `../ghostwater/web/public/data/sites`. The watchlist also carries the optional fields listed above (null when a file lacks them) and a `request_url` when `GHOSTWATER_REPO` is set.
+Site results are read from `<data>/sites/<id>.json`, so the order is `GHOSTWATER_DATA/sites`, then `../ghostwater/data/sites`, then `../ghostwater/web/public/data/sites`. The watchlist also carries the optional fields listed above (null when a file lacks them) and a `request_url` pointing at `GHOSTWATER_REPO` (default `kunalsdas/ghostwater`).
 
 State is stored in `state.json` in the app data directory (`KIROCREW_APP_DATA_DIR`, default `~/.kiro/crew/apps/ghostwater-nightwatch/data`). The engine needs `uv` and the Ghostwater engine dependencies. No secrets are needed.
 

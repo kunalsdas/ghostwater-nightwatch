@@ -20,6 +20,7 @@ from urllib.parse import urlencode
 from .verdicts import scrub
 
 LABEL = "check-request"
+DEFAULT_REPO = "kunalsdas/ghostwater"
 TITLE_PREFIX = "Check request: Sarovar "
 SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 REPO_SLUG = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
